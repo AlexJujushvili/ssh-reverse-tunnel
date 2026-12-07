@@ -1,0 +1,5 @@
+/bin/
+/rssh
+*.test
+*.out
+.env
