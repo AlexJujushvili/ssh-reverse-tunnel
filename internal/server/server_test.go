@@ -312,6 +312,10 @@ func TestAgentRegistryFile(t *testing.T) {
 	waitFor("assigned port in file", func(s string) bool {
 		return strings.Contains(s, assigned)
 	})
+	assignedPort := assigned[strings.LastIndex(assigned, ":")+1:]
+	waitFor("ssh command hint under the agent line", func(s string) bool {
+		return strings.Contains(s, "#   ssh -p "+assignedPort+" root@"+connectCommandHost)
+	})
 
 	agent2 := dial()
 	sendInfo(agent2, "laptop-2")

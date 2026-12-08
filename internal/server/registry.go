@@ -17,9 +17,16 @@ import (
 
 // agentRegistry tracks the currently connected agents and mirrors them
 // into a text file next to the server binary (one line per agent:
-// device name, source IP, exposed ports, connected-at). The file is
+// device name, source IP, exposed ports, connected-at). Under each agent
+// line a commented hint line carries the ready-to-paste ssh command for
+// its port, e.g. "#   ssh -p 55000 root@141.147.61.240". The file is
 // rewritten on every change — connect, disconnect, port granted or
 // cancelled — so watching it shows the live agent status.
+
+// connectCommandHost is the public host used in the ssh command hint
+// written under every agent line in the agents file.
+const connectCommandHost = "141.147.61.240"
+
 type agentRegistry struct {
 	mu       sync.Mutex
 	filePath string
@@ -32,6 +39,26 @@ type agentEntry struct {
 	ip          string
 	ports       []string
 	connectedAt time.Time
+}
+
+// sshHints returns one ready-to-paste ssh command per exposed port of
+// this agent, in the order the ports were granted (duplicates and the
+// unresolved port 0 are skipped).
+func (e *agentEntry) sshHints() []string {
+	seen := make(map[string]struct{}, len(e.ports))
+	hints := make([]string, 0, len(e.ports))
+	for _, addrPort := range e.ports {
+		_, port, err := net.SplitHostPort(addrPort)
+		if err != nil || port == "" || port == "0" {
+			continue
+		}
+		if _, ok := seen[port]; ok {
+			continue
+		}
+		seen[port] = struct{}{}
+		hints = append(hints, fmt.Sprintf("ssh -p %s root@%s", port, connectCommandHost))
+	}
+	return hints
 }
 
 func newAgentRegistry(filePath string, log *slog.Logger) *agentRegistry {
@@ -165,6 +192,9 @@ func (r *agentRegistry) writeLocked() {
 			ports = "-"
 		}
 		fmt.Fprintf(&buf, "%s\t%s\t%s\t%s\n", name, e.ip, ports, e.connectedAt.Format(time.RFC3339))
+		for _, hint := range e.sshHints() {
+			fmt.Fprintf(&buf, "#   %s\n", hint)
+		}
 	}
 
 	if dir := filepath.Dir(r.filePath); dir != "" && dir != "." {

@@ -44,7 +44,9 @@ const (
 	// Active-agents status file, created next to this program and kept
 	// rewritten in real time: one line per connected agent — device
 	// name (sent by the agent), its source IP, exposed ports, connect
-	// time. An agent's line disappears when it disconnects.
+	// time — followed by a commented hint line with the ready-to-paste
+	// ssh command for that port. An agent's lines disappear when it
+	// disconnects.
 	AgentsFileName = "active_agents.txt"
 
 	// Server-side agent liveness check: ping every interval, disconnect
