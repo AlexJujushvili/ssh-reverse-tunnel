@@ -1,0 +1,21 @@
+[Unit]
+Description=Go rssh-server (SSH tunnel)
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/home/ubuntu/RSSH-SERVER/rssh-server
+WorkingDirectory=/home/ubuntu/RSSH-SERVER
+User=root
+Group=root
+Restart=always
+RestartSec=3
+# არ დავასრულოთ მყისიერად; დაველოდოთ გასუფთავებას
+TimeoutStopSec=30
+KillMode=process
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

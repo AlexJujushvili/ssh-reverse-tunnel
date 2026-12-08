@@ -1,0 +1,179 @@
+package agentssh
+
+import (
+	"bufio"
+	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+const (
+	testUser     = "root"
+	testPassword = "testpass123"
+)
+
+func startTestServer(t *testing.T) string {
+	t.Helper()
+	signer, err := LoadOrCreateSigner(filepath.Join(t.TempDir(), "host_key"))
+	if err != nil {
+		t.Fatalf("host signer: %v", err)
+	}
+	srv, err := New(Config{Username: testUser, Password: testPassword}, signer,
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("agentssh.New: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go srv.HandleConn(c)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func dialTestServer(t *testing.T, addr string, methods ...ssh.AuthMethod) *ssh.Client {
+	t.Helper()
+	client, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
+		User:            testUser,
+		Auth:            methods,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+func scanLines(r io.Reader, lines chan<- string) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		lines <- scanner.Text()
+	}
+}
+
+// Regression test for "shell request failed on channel 0": an interactive
+// client requests a PTY then a shell. On Windows creack/pty always fails
+// ("unsupported"), which used to abort the session; the server must fall
+// back to a piped shell instead.
+func TestInteractiveShellWithPTY(t *testing.T) {
+	addr := startTestServer(t)
+	client := dialTestServer(t, addr, ssh.Password(testPassword))
+
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	defer session.Close()
+
+	stdin, err := session.StdinPipe()
+	if err != nil {
+		t.Fatalf("stdin pipe: %v", err)
+	}
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	stderr, err := session.StderrPipe()
+	if err != nil {
+		t.Fatalf("stderr pipe: %v", err)
+	}
+	if err := session.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{}); err != nil {
+		t.Fatalf("request pty: %v", err)
+	}
+	if err := session.Shell(); err != nil {
+		t.Fatalf("shell request failed: %v", err)
+	}
+
+	lines := make(chan string, 100)
+	go scanLines(stdout, lines)
+	go scanLines(stderr, lines)
+
+	const marker = "rssh-pty-test-ok"
+	// Simulate a real terminal: keystrokes arrive one by one and Enter
+	// is CR (\r), not LF. Over the Windows pipe fallback the server must
+	// echo and turn CR into a submitted line, or the user sees nothing.
+	for _, b := range []byte("echo " + marker + "\r") {
+		if _, err := stdin.Write([]byte{b}); err != nil {
+			t.Fatalf("write command: %v", err)
+		}
+	}
+
+	var seen []string
+	deadline := time.After(15 * time.Second)
+found:
+	for {
+		select {
+		case line := <-lines:
+			seen = append(seen, line)
+			// Exact match: on a real PTY the echoed command line
+			// also contains the marker, the command output does not.
+			if strings.TrimSpace(line) == marker {
+				break found
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for %q in shell output; got %q", marker, seen)
+		}
+	}
+
+	_, _ = io.WriteString(stdin, "exit\n")
+	done := make(chan error, 1)
+	go func() { done <- session.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("shell did not exit after 'exit'")
+	}
+}
+
+func TestExecCommand(t *testing.T) {
+	addr := startTestServer(t)
+	client := dialTestServer(t, addr, ssh.Password(testPassword))
+
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	defer session.Close()
+
+	// "echo <marker>" works in cmd.exe (/c), PowerShell -Command and sh -c.
+	out, err := session.Output("echo rssh-exec-test-ok")
+	if err != nil {
+		t.Fatalf("exec failed: %v (output %q)", err, out)
+	}
+	if !strings.Contains(string(out), "rssh-exec-test-ok") {
+		t.Fatalf("exec output = %q, want it to contain marker", out)
+	}
+}
+
+func TestKeyboardInteractiveAuth(t *testing.T) {
+	addr := startTestServer(t)
+	client := dialTestServer(t, addr, ssh.KeyboardInteractive(
+		func(user, instruction string, questions []string, echos []bool) ([]string, error) {
+			answers := make([]string, len(questions))
+			for i, q := range questions {
+				if strings.Contains(q, "Password") {
+					answers[i] = testPassword
+				}
+			}
+			return answers, nil
+		}))
+	_ = client // dial succeeding is the assertion
+}

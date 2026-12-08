@@ -1,0 +1,4 @@
+C:\Users\Alex751>ssh -p 2223 root@141.147.61.240
+(root@141.147.61.240) Password:
+(root@141.147.61.240) Password:
+shell request failed on channel 0

@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 
 	"github.com/creack/pty"
@@ -21,7 +22,10 @@ type Config struct {
 	// Password auth (used when you connect with a standard ssh client).
 	Username string // empty means any username is accepted
 	Password string
-	// Shell to run for sessions. Defaults to $SHELL or /bin/sh.
+	// Shell to run for sessions. Empty defaults to %ComSpec% (cmd.exe)
+	// on Windows, or $SHELL / /bin/sh elsewhere. cmd.exe, PowerShell and
+	// sh-like shells are invoked with their own argument conventions
+	// (see makeShellCommand).
 	Shell string
 }
 
@@ -56,16 +60,22 @@ func New(cfg Config, hostSigner ssh.Signer, log *slog.Logger) (*Server, error) {
 	}
 	sshd.KeyboardInteractiveCallback = func(meta ssh.ConnMetadata, client ssh.KeyboardInteractiveChallenge) (*ssh.Permissions, error) {
 		if cfg.Username != "" && meta.User() != cfg.Username {
+			log.Warn("keyboard-interactive auth failed", "user", meta.User(), "remote", meta.RemoteAddr().String())
 			return nil, fmt.Errorf("password rejected for %q", meta.User())
 		}
 		answers, err := client("", "", []string{"Password: "}, []bool{false})
 		if err != nil {
+			log.Warn("keyboard-interactive auth failed", "user", meta.User(), "remote", meta.RemoteAddr().String(), "err", err)
 			return nil, err
 		}
 		if len(answers) == 1 && subtle.ConstantTimeCompare([]byte(answers[0]), []byte(cfg.Password)) == 1 {
-			log.Info("password auth ok", "user", meta.User(), "remote", meta.RemoteAddr().String())
+			log.Info("keyboard-interactive auth ok", "user", meta.User(), "remote", meta.RemoteAddr().String())
 			return &ssh.Permissions{}, nil
 		}
+		// Log failures here too: otherwise a rejected keyboard-interactive
+		// attempt is invisible, and the client's fallback to password
+		// auth just looks like a mysterious second password prompt.
+		log.Warn("keyboard-interactive auth failed", "user", meta.User(), "remote", meta.RemoteAddr().String())
 		return nil, fmt.Errorf("password rejected for %q", meta.User())
 	}
 
@@ -151,10 +161,7 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 
 	shell := s.cfg.Shell
 	if shell == "" {
-		shell = os.Getenv("SHELL")
-	}
-	if shell == "" {
-		shell = "/bin/sh"
+		shell = defaultShell()
 	}
 
 	startCommand := func(command string, hasCommand bool) error {
@@ -163,28 +170,42 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		}
 		started = true
 
-		var c *exec.Cmd
-		if hasCommand {
-			c = exec.Command(shell, "-c", command)
-		} else {
-			c = exec.Command(shell, "-l")
-		}
-		c.Env = append(os.Environ(), fmt.Sprintf("TERM=%s", termName))
-		c.Env = append(c.Env, env...)
-		c.Dir = os.Getenv("HOME")
-		if c.Dir == "" {
-			c.Dir = "/"
+		makeCmd := func() *exec.Cmd {
+			c := makeShellCommand(shell, command, hasCommand)
+			c.Env = append(os.Environ(), fmt.Sprintf("TERM=%s", termName))
+			c.Env = append(c.Env, env...)
+			c.Env = withRemotePrompt(shell, hasCommand, c.Env)
+			c.Dir = workingDir()
+			return c
 		}
 
-		if ptyRequested {
+		// creack/pty has no Windows implementation: StartWithSize always
+		// returns ErrUnsupported there. A PTY is a nice-to-have (line
+		// editing, ^C, job control), not a prerequisite for a shell, so
+		// never fail the session over it — fall back to plain pipes,
+		// which cmd.exe/PowerShell/sh all happily run over.
+		var c *exec.Cmd
+		usePty := false
+		if ptyRequested && runtime.GOOS != "windows" {
+			c = makeCmd()
 			f, err := pty.StartWithSize(c, &pty.Winsize{Cols: uint16(win.Cols), Rows: uint16(win.Rows), X: uint16(win.X), Y: uint16(win.Y)})
-			if err != nil {
-				return fmt.Errorf("start pty: %w", err)
+			if err == nil {
+				ptmx = f
+				usePty = true
+				go func() { _, _ = io.Copy(f, ch) }()
+				go func() { _, _ = io.Copy(ch, f) }()
+			} else {
+				s.log.Warn("start pty failed; falling back to piped shell", "err", err, "shell", shell)
+				c = nil // StartWithSize may have attempted Start on c; use a fresh Cmd.
 			}
-			ptmx = f
-			go func() { _, _ = io.Copy(f, ch) }()
-			go func() { _, _ = io.Copy(ch, f) }()
-		} else {
+		} else if ptyRequested {
+			s.log.Info("pty requested but not available on this platform; using piped shell", "shell", shell)
+		}
+
+		if !usePty {
+			if c == nil {
+				c = makeCmd()
+			}
 			stdin, err := c.StdinPipe()
 			if err != nil {
 				return err
@@ -200,7 +221,18 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			if err := c.Start(); err != nil {
 				return err
 			}
-			go func() { _, _ = io.Copy(stdin, ch); _ = stdin.Close() }()
+			go func() {
+				if ptyRequested {
+					// Terminal client, but no PTY behind it: emulate
+					// echo/line handling over the pipes (see
+					// copyTerminalInput). Without this, keystrokes are
+					// invisible and Enter (CR) never submits a line.
+					_ = copyTerminalInput(stdin, ch, ch)
+				} else {
+					_, _ = io.Copy(stdin, ch)
+				}
+				_ = stdin.Close()
+			}()
 			go func() { _, _ = io.Copy(ch, stdout) }()
 			go func() { _, _ = io.Copy(ch.Stderr(), stderr) }()
 		}
@@ -324,10 +356,7 @@ func (s *Server) startSFTP(ch ssh.Channel) error {
 			cmd.Stdin = ch
 			cmd.Stdout = ch
 			cmd.Stderr = ch.Stderr()
-			cmd.Dir = os.Getenv("HOME")
-			if cmd.Dir == "" {
-				cmd.Dir = "/"
-			}
+			cmd.Dir = workingDir()
 			if err := cmd.Start(); err != nil {
 				return err
 			}
@@ -344,10 +373,7 @@ func (s *Server) startSFTP(ch ssh.Channel) error {
 		cmd.Stdin = ch
 		cmd.Stdout = ch
 		cmd.Stderr = ch.Stderr()
-		cmd.Dir = os.Getenv("HOME")
-		if cmd.Dir == "" {
-			cmd.Dir = "/"
-		}
+		cmd.Dir = workingDir()
 		if err := cmd.Start(); err != nil {
 			return err
 		}

@@ -1,0 +1,8 @@
+sudo systemctl daemon-reload
+sudo systemctl enable --now rssh-server.service
+
+systemctl is-active rssh-server.service
+
+sudo systemctl stop rssh-server.service
+
+sudo systemctl restart rssh-server.service

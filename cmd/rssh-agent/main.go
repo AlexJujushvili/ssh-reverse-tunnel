@@ -43,7 +43,8 @@ const (
 	// Embedded SSH server host key file name (created automatically next to the program).
 	AgentHostKeyFileName = "rssh_agent_host_key"
 
-	// Shell for sessions (empty = $SHELL or /bin/sh).
+	// Shell for sessions (empty = %ComSpec%/cmd.exe on Windows,
+	// $SHELL or /bin/sh elsewhere). You may set e.g. "powershell.exe".
 	Shell = ""
 
 	LogLevel  = "info"
