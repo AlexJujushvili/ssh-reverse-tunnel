@@ -66,11 +66,11 @@ var ExposeOnCloud = []string{
 // ========================================================
 
 func main() {
-	logFile := setupLogFile()
-	logger := newLogger(LogLevel, LogFormat, logFile)
-	if logFile != nil {
-		defer logFile.Close()
-	}
+	// No log file on the agent: it would grow without bound (e.g. a
+	// reconnect warning every ~30s during a long outage) and eventually
+	// fill the disk. Logs go to stderr only; the cloud server keeps the
+	// durable log file (rssh-server.log next to rssh-server).
+	logger := newLogger(LogLevel, LogFormat)
 
 	hostKeyPath := filepath.Join(exeDir(), AgentHostKeyFileName)
 	hostSigner, err := agentssh.LoadOrCreateSigner(hostKeyPath)
@@ -163,29 +163,7 @@ func portOf(addr string) string {
 	return port
 }
 
-func setupLogFile() *os.File {
-	// Also write logs next to the executable so double-click runs are diagnosable.
-	f, err := os.OpenFile(filepath.Join(exeDir(), "rssh-agent.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		return nil
-	}
-	return f
-}
-
-type multiOut struct {
-	files []*os.File
-}
-
-func (m multiOut) Write(p []byte) (int, error) {
-	for _, f := range m.files {
-		if f != nil {
-			_, _ = f.Write(p)
-		}
-	}
-	return len(p), nil
-}
-
-func newLogger(levelStr, format string, logFile *os.File) *slog.Logger {
+func newLogger(levelStr, format string) *slog.Logger {
 	var level slog.Level
 	switch levelStr {
 	case "debug":
@@ -198,12 +176,11 @@ func newLogger(levelStr, format string, logFile *os.File) *slog.Logger {
 		level = slog.LevelInfo
 	}
 	opts := &slog.HandlerOptions{Level: level}
-	out := multiOut{files: []*os.File{os.Stderr, logFile}}
 	var h slog.Handler
 	if format == "json" {
-		h = slog.NewJSONHandler(out, opts)
+		h = slog.NewJSONHandler(os.Stderr, opts)
 	} else {
-		h = slog.NewTextHandler(out, opts)
+		h = slog.NewTextHandler(os.Stderr, opts)
 	}
 	return slog.New(h)
 }
