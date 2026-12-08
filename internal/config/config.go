@@ -77,6 +77,16 @@ type Auth struct {
 	Password                 string `json:"password,omitempty"`
 }
 
+// AgentInfoRequest is the global SSH request type an agent uses to tell
+// the cloud server its device (computer) name, so the server can list it
+// in its active-agents file.
+const AgentInfoRequest = "agent-info@rssh"
+
+// AgentInfo is the payload of an AgentInfoRequest.
+type AgentInfo struct {
+	Name string
+}
+
 // Forward is a single remote-to-local port mapping.
 type Forward struct {
 	// RemoteAddr is the address bound on the SSH server, for example "127.0.0.1:8080".

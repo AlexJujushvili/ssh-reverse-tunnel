@@ -5,11 +5,16 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"rssh/internal/config"
 )
 
 func discardLogger() *slog.Logger {
@@ -208,4 +213,257 @@ func TestMultipleAgentsDistinctPorts(t *testing.T) {
 		ln.Close()
 		t.Fatal("second listen on occupied port 55009 succeeded, want refusal")
 	}
+}
+
+// The agents file mirrors live agents: created at startup, a line with
+// device name / source IP / exposed port appears per agent, and the line
+// disappears when the agent disconnects.
+func TestAgentRegistryFile(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("probe listen: %v", err)
+	}
+	serverAddr := probe.Addr().String()
+	_ = probe.Close()
+
+	agentsFile := filepath.Join(t.TempDir(), "active_agents.txt")
+	const (
+		user = "tunnel"
+		pass = "testpass123"
+	)
+	srv, err := New(Config{
+		ListenAddr:     serverAddr,
+		HostKeyFile:    filepath.Join(t.TempDir(), "host_key"),
+		TunnelUser:     user,
+		TunnelPassword: pass,
+		AllowAnyBind:   true,
+		ExposePortMin:  55000,
+		ExposePortMax:  55010,
+		AgentsFile:     agentsFile,
+	}, discardLogger())
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.ListenAndServe(ctx) }()
+
+	readFile := func() string {
+		data, err := os.ReadFile(agentsFile)
+		if err != nil {
+			return ""
+		}
+		return string(data)
+	}
+	waitFor := func(what string, cond func(string) bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond(readFile()) {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s; file:\n%s", what, readFile())
+	}
+
+	// Created at startup, header only.
+	waitFor("agents file to be created", func(s string) bool {
+		return strings.Contains(s, "# active agents")
+	})
+
+	dial := func() *ssh.Client {
+		t.Helper()
+		var client *ssh.Client
+		var err error
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+			client, err = ssh.Dial("tcp", serverAddr, &ssh.ClientConfig{
+				User:            user,
+				Auth:            []ssh.AuthMethod{ssh.Password(pass)},
+				HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+				Timeout:         2 * time.Second,
+			})
+			if err == nil {
+				return client
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("dial: %v", err)
+		return nil
+	}
+	sendInfo := func(c *ssh.Client, name string) {
+		t.Helper()
+		ok, _, err := c.SendRequest(config.AgentInfoRequest, true, ssh.Marshal(&config.AgentInfo{Name: name}))
+		if err != nil || !ok {
+			t.Fatalf("send agent info %q: ok=%v err=%v", name, ok, err)
+		}
+	}
+
+	agent1 := dial()
+	ln1, err := agent1.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("agent1 listen: %v", err)
+	}
+	sendInfo(agent1, "test-pc")
+	waitFor("test-pc line with source IP", func(s string) bool {
+		return strings.Contains(s, "test-pc") && strings.Contains(s, "\t127.0.0.1\t")
+	})
+	assigned := ln1.Addr().String()
+	waitFor("assigned port in file", func(s string) bool {
+		return strings.Contains(s, assigned)
+	})
+
+	agent2 := dial()
+	sendInfo(agent2, "laptop-2")
+	ln2, err := agent2.Listen("tcp", "127.0.0.1:55009")
+	if err != nil {
+		t.Fatalf("agent2 listen: %v", err)
+	}
+	waitFor("laptop-2 line with fixed port", func(s string) bool {
+		return strings.Contains(s, "laptop-2") && strings.Contains(s, "127.0.0.1:55009")
+	})
+
+	// Disconnecting an agent removes exactly its line.
+	_ = ln2.Close()
+	_ = agent2.Close()
+	waitFor("laptop-2 line removed", func(s string) bool {
+		return !strings.Contains(s, "laptop-2") && strings.Contains(s, "test-pc")
+	})
+
+	_ = ln1.Close()
+	_ = agent1.Close()
+	waitFor("all lines removed", func(s string) bool {
+		return !strings.Contains(s, "test-pc") && strings.Contains(s, "# active agents")
+	})
+}
+
+// blockingConn freezes a client connection in place: reads block (the
+// SSH stack stops processing packets, so keepalives go unanswered) while
+// the TCP socket itself stays open — a silently dead network path, with
+// no FIN/RST for the server to notice.
+type blockingConn struct {
+	net.Conn
+	blocked atomic.Bool
+	unblock chan struct{}
+	once    atomic.Bool
+}
+
+func (c *blockingConn) Read(p []byte) (int, error) {
+	if c.blocked.Load() {
+		<-c.unblock
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *blockingConn) freeze() { c.blocked.Store(true) }
+
+func (c *blockingConn) release() {
+	if c.once.CompareAndSwap(false, true) {
+		c.blocked.Store(false)
+		close(c.unblock)
+	}
+}
+
+// If the connection between agent and server silently dies (no FIN/RST),
+// the server's keepalive pings go unanswered and the server must drop
+// the agent and remove its line from the agents file.
+func TestServerDetectsUnresponsiveAgent(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("probe listen: %v", err)
+	}
+	serverAddr := probe.Addr().String()
+	_ = probe.Close()
+
+	agentsFile := filepath.Join(t.TempDir(), "active_agents.txt")
+	srv, err := New(Config{
+		ListenAddr:           serverAddr,
+		HostKeyFile:          filepath.Join(t.TempDir(), "host_key"),
+		TunnelUser:           "tunnel",
+		TunnelPassword:       "testpass123",
+		AllowAnyBind:         true,
+		ExposePortMin:        55000,
+		ExposePortMax:        55010,
+		AgentsFile:           agentsFile,
+		KeepAliveInterval:    100 * time.Millisecond,
+		KeepAliveTimeout:     150 * time.Millisecond,
+		KeepAliveMaxFailures: 2,
+	}, discardLogger())
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = srv.ListenAndServe(ctx) }()
+
+	readFile := func() string {
+		data, err := os.ReadFile(agentsFile)
+		if err != nil {
+			return ""
+		}
+		return string(data)
+	}
+	waitFor := func(what string, cond func(string) bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if cond(readFile()) {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s; file:\n%s", what, readFile())
+	}
+
+	// Connect through a freezable conn, register as an agent.
+	rawConn, err := net.DialTimeout("tcp", serverAddr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial raw: %v", err)
+	}
+	wrapped := &blockingConn{Conn: rawConn, unblock: make(chan struct{})}
+	sshConn, chans, reqs, err := ssh.NewClientConn(wrapped, serverAddr, &ssh.ClientConfig{
+		User:            "tunnel",
+		Auth:            []ssh.AuthMethod{ssh.Password("testpass123")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("client conn: %v", err)
+	}
+	agent := ssh.NewClient(sshConn, chans, reqs)
+	// Release the frozen conn before closing anything: closing the
+	// listener on a frozen conn waits forever for a cancel reply.
+	defer func() {
+		wrapped.release()
+		_ = agent.Close()
+	}()
+
+	ln, err := agent.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("agent listen: %v", err)
+	}
+	ok, _, err := agent.SendRequest(config.AgentInfoRequest, true, ssh.Marshal(&config.AgentInfo{Name: "ghost-pc"}))
+	if err != nil || !ok {
+		t.Fatalf("send agent info: ok=%v err=%v", ok, err)
+	}
+	waitFor("ghost-pc line present", func(s string) bool {
+		return strings.Contains(s, "ghost-pc")
+	})
+
+	// A responsive agent survives many keepalive cycles unfrozen.
+	time.Sleep(500 * time.Millisecond)
+	if s := readFile(); !strings.Contains(s, "ghost-pc") {
+		t.Fatalf("responsive agent was dropped; file:\n%s", s)
+	}
+
+	// Freeze the connection: silent death, no FIN, no replies.
+	wrapped.freeze()
+	waitFor("ghost-pc line removed after keepalive timeouts", func(s string) bool {
+		return !strings.Contains(s, "ghost-pc")
+	})
+
+	// Unfreeze before closing the listener, or its cancel-tcpip-forward
+	// request waits forever for a reply on the frozen conn.
+	wrapped.release()
+	_ = ln.Close()
 }

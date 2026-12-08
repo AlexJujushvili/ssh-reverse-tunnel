@@ -11,10 +11,12 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
 	"rssh/internal/agentssh"
+	"rssh/internal/config"
 )
 
 // Config configures the reverse-tunnel relay SSH server (runs on cloud).
@@ -33,6 +35,18 @@ type Config struct {
 	// Both zero means no restriction (legacy behaviour).
 	ExposePortMin uint32
 	ExposePortMax uint32
+	// AgentsFile, when set, is rewritten in real time with one line per
+	// connected agent (device name, source IP, exposed ports). Empty
+	// disables the file.
+	AgentsFile string
+	// Server-side liveness check: ping each agent every KeepAliveInterval
+	// and disconnect it (removing its agents-file line) after
+	// KeepAliveMaxFailures consecutive unanswered pings, so an agent
+	// whose network path silently died does not linger as "active".
+	// Zero values get defaults (10s / 5s / 2).
+	KeepAliveInterval    time.Duration
+	KeepAliveTimeout     time.Duration
+	KeepAliveMaxFailures int
 }
 
 // Server accepts SSH clients and serves reverse port forwards.
@@ -44,6 +58,8 @@ type Server struct {
 	mu    sync.Mutex
 	conns map[ssh.Conn]struct{}
 	wg    sync.WaitGroup
+
+	registry *agentRegistry
 }
 
 // New creates a server from config.
@@ -59,6 +75,15 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	}
 	if err := cfg.validateExposeRange(); err != nil {
 		return nil, err
+	}
+	if cfg.KeepAliveInterval <= 0 {
+		cfg.KeepAliveInterval = 10 * time.Second
+	}
+	if cfg.KeepAliveTimeout <= 0 {
+		cfg.KeepAliveTimeout = 5 * time.Second
+	}
+	if cfg.KeepAliveMaxFailures <= 0 {
+		cfg.KeepAliveMaxFailures = 2
 	}
 
 	signer, err := agentssh.LoadOrCreateSigner(cfg.HostKeyFile)
@@ -79,7 +104,7 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	}
 	sshd.AddHostKey(signer)
 
-	return &Server{cfg: cfg, log: log, sshd: sshd, conns: make(map[ssh.Conn]struct{})}, nil
+	return &Server{cfg: cfg, log: log, sshd: sshd, conns: make(map[ssh.Conn]struct{}), registry: newAgentRegistry(cfg.AgentsFile, log)}, nil
 }
 
 // ListenAndServe listens on cfg.ListenAddr and serves until ctx is cancelled.
@@ -114,6 +139,11 @@ func (s *Server) handleConn(nc net.Conn) {
 	defer s.wg.Done()
 	defer nc.Close()
 
+	if tcp, ok := nc.(*net.TCPConn); ok {
+		_ = tcp.SetKeepAlive(true)
+		_ = tcp.SetKeepAlivePeriod(s.cfg.KeepAliveInterval)
+	}
+
 	conn, chans, reqs, err := ssh.NewServerConn(nc, s.sshd)
 	if err != nil {
 		s.log.Warn("ssh handshake failed", "remote", nc.RemoteAddr().String(), "err", err)
@@ -130,6 +160,11 @@ func (s *Server) handleConn(nc net.Conn) {
 	}()
 
 	s.log.Info("agent connected", "user", conn.User(), "remote", conn.RemoteAddr().String(), "client_version", string(conn.ClientVersion()))
+	s.registry.register(conn)
+	defer s.registry.remove(conn)
+	keepAliveDone := make(chan struct{})
+	defer close(keepAliveDone)
+	go s.keepaliveLoop(conn, keepAliveDone)
 	go s.handleGlobalRequests(conn, reqs)
 	go func() {
 		for newChan := range chans {
@@ -138,6 +173,51 @@ func (s *Server) handleConn(nc net.Conn) {
 	}()
 	_ = conn.Wait()
 	s.log.Info("agent disconnected", "user", conn.User(), "remote", conn.RemoteAddr().String())
+}
+
+// keepaliveLoop pings the agent periodically; a healthy client replies
+// to keepalive@openssh.com automatically (even with a "false" reply —
+// any reply means the peer's SSH stack is alive). After
+// KeepAliveMaxFailures consecutive unanswered pings the connection is
+// closed, which removes the agent from the registry file and frees its
+// forwarded ports. This catches agents whose network path died without
+// a TCP FIN/RST, where conn.Wait alone could block indefinitely.
+func (s *Server) keepaliveLoop(conn ssh.Conn, done <-chan struct{}) {
+	ticker := time.NewTicker(s.cfg.KeepAliveInterval)
+	defer ticker.Stop()
+	failures := 0
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+		}
+
+		result := make(chan error, 1)
+		go func() {
+			_, _, err := conn.SendRequest("keepalive@openssh.com", true, nil)
+			result <- err
+		}()
+		select {
+		case <-done:
+			return
+		case err := <-result:
+			if err == nil {
+				failures = 0
+				continue
+			}
+			failures++
+			s.log.Warn("agent keepalive failed", "remote", conn.RemoteAddr().String(), "err", err, "failures", failures)
+		case <-time.After(s.cfg.KeepAliveTimeout):
+			failures++
+			s.log.Warn("agent keepalive timed out", "remote", conn.RemoteAddr().String(), "failures", failures)
+		}
+		if failures >= s.cfg.KeepAliveMaxFailures {
+			s.log.Warn("agent unresponsive; disconnecting", "remote", conn.RemoteAddr().String(), "failures", failures)
+			_ = conn.Close()
+			return
+		}
+	}
 }
 
 func (s *Server) handleGlobalRequests(conn ssh.Conn, reqs <-chan *ssh.Request) {
@@ -153,6 +233,18 @@ func (s *Server) handleGlobalRequests(conn ssh.Conn, reqs <-chan *ssh.Request) {
 
 	for req := range reqs {
 		switch req.Type {
+		case config.AgentInfoRequest:
+			var payload config.AgentInfo
+			if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+				replyFalse(req)
+				continue
+			}
+			s.registry.setName(conn, payload.Name)
+			s.log.Info("agent info", "user", conn.User(), "remote", conn.RemoteAddr().String(), "device", payload.Name)
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+
 		case "tcpip-forward":
 			var payload struct {
 				BindAddr string
@@ -175,13 +267,17 @@ func (s *Server) handleGlobalRequests(conn ssh.Conn, reqs <-chan *ssh.Request) {
 				continue
 			}
 
-			// Key listeners by the actual bound address: for a dynamic
+			// Key listeners by bind address + actual port: for a dynamic
 			// (port 0) request that differs from the requested one, and
-			// cancel-tcpip-forward arrives with the actual port.
+			// cancel-tcpip-forward arrives with the actual port. The same
+			// string goes into the agents file (ln.Addr() would print
+			// "[::]:55000" for a 0.0.0.0 bind).
 			actualPort := uint32(ln.Addr().(*net.TCPAddr).Port)
+			listenAddr := net.JoinHostPort(payload.BindAddr, strconv.Itoa(int(actualPort)))
 			mu.Lock()
-			listeners[ln.Addr().String()] = ln
+			listeners[listenAddr] = ln
 			mu.Unlock()
+			s.registry.addPort(conn, listenAddr)
 
 			s.log.Info("reverse forward registered", "user", conn.User(), "remote", conn.RemoteAddr().String(), "bind", payload.BindAddr, "port", actualPort)
 			if req.WantReply {
@@ -208,15 +304,17 @@ func (s *Server) handleGlobalRequests(conn ssh.Conn, reqs <-chan *ssh.Request) {
 				continue
 			}
 			addr := net.JoinHostPort(payload.BindAddr, strconv.Itoa(int(payload.BindPort)))
+			removedAddr := ""
 			mu.Lock()
 			if ln, ok := listeners[addr]; ok {
+				removedAddr = addr
 				_ = ln.Close()
 				delete(listeners, addr)
 			} else {
-				// Fall back to matching by port (e.g. a "localhost" bind
-				// is stored under its resolved 127.0.0.1 address).
+				// Fall back to matching by port.
 				for key, ln := range listeners {
 					if tcp, ok := ln.Addr().(*net.TCPAddr); ok && uint32(tcp.Port) == payload.BindPort {
+						removedAddr = key
 						_ = ln.Close()
 						delete(listeners, key)
 						break
@@ -224,6 +322,9 @@ func (s *Server) handleGlobalRequests(conn ssh.Conn, reqs <-chan *ssh.Request) {
 				}
 			}
 			mu.Unlock()
+			if removedAddr != "" {
+				s.registry.removePort(conn, removedAddr)
+			}
 			s.log.Info("reverse forward cancelled", "user", conn.User(), "addr", addr)
 			if req.WantReply {
 				_ = req.Reply(true, nil)

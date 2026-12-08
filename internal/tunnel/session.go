@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"rssh/internal/config"
 )
 
 // session is a single live SSH connection and all of its forwards.
@@ -39,6 +42,14 @@ func (t *Tunnel) runSession(ctx context.Context) error {
 	keepAliveCtx, cancelKeepAlive := context.WithCancel(ctx)
 	defer cancelKeepAlive()
 	go s.keepAlive(keepAliveCtx)
+
+	// Tell the server this machine's name so it can list us in its
+	// active-agents file. Older servers simply ignore unknown requests.
+	if name, err := os.Hostname(); err == nil && name != "" {
+		if _, _, err := client.SendRequest(config.AgentInfoRequest, true, ssh.Marshal(&config.AgentInfo{Name: name})); err != nil {
+			t.log.Warn("send agent info failed", "err", err)
+		}
+	}
 
 	listeners := make([]net.Listener, len(t.cfg.Forwards))
 	for i, f := range t.cfg.Forwards {

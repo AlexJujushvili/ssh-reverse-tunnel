@@ -41,6 +41,20 @@ const (
 	ExposePortMin = 55000
 	ExposePortMax = 65000
 
+	// Active-agents status file, created next to this program and kept
+	// rewritten in real time: one line per connected agent — device
+	// name (sent by the agent), its source IP, exposed ports, connect
+	// time. An agent's line disappears when it disconnects.
+	AgentsFileName = "active_agents.txt"
+
+	// Server-side agent liveness check: ping every interval, disconnect
+	// after this many consecutive unanswered pings (the agent's line is
+	// removed from the agents file then). With 10s/5s/2 a silently dead
+	// connection is detected within ~30 seconds.
+	KeepAliveInterval    = 10 * time.Second
+	KeepAliveTimeout     = 5 * time.Second
+	KeepAliveMaxFailures = 2
+
 	LogLevel  = "info"
 	LogFormat = "text"
 )
@@ -56,13 +70,17 @@ func main() {
 
 	hostKeyPath := filepath.Join(exeDir(), HostKeyFileName)
 	srv, err := server.New(server.Config{
-		ListenAddr:     ListenAddr,
-		HostKeyFile:    hostKeyPath,
-		TunnelUser:     TunnelUser,
-		TunnelPassword: TunnelPassword,
-		AllowAnyBind:   AllowAnyBind,
-		ExposePortMin:  ExposePortMin,
-		ExposePortMax:  ExposePortMax,
+		ListenAddr:           ListenAddr,
+		HostKeyFile:          hostKeyPath,
+		TunnelUser:           TunnelUser,
+		TunnelPassword:       TunnelPassword,
+		AllowAnyBind:         AllowAnyBind,
+		ExposePortMin:        ExposePortMin,
+		ExposePortMax:        ExposePortMax,
+		AgentsFile:           filepath.Join(exeDir(), AgentsFileName),
+		KeepAliveInterval:    KeepAliveInterval,
+		KeepAliveTimeout:     KeepAliveTimeout,
+		KeepAliveMaxFailures: KeepAliveMaxFailures,
 	}, logger)
 	if err != nil {
 		exitErr(logger, "init: %v", err)
@@ -71,7 +89,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger.Info("starting rssh-server", "version", version, "listen", ListenAddr)
+	logger.Info("starting rssh-server", "version", version, "listen", ListenAddr, "agents_file", AgentsFileName)
 	logger.Info("after agent connects use standard ssh", "example", "ssh -p 55000 root@141.147.61.240", "expose_range", fmt.Sprintf("%d-%d", ExposePortMin, ExposePortMax))
 
 	if err := srv.ListenAndServe(ctx); err != nil {
