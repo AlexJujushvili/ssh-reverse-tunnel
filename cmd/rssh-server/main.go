@@ -34,6 +34,13 @@ const (
 	// Allow agent to expose a public port (0.0.0.0) so you can SSH from anywhere.
 	AllowAnyBind = true
 
+	// Port range agents may expose on this server (inclusive). Several
+	// agents can run at once, each on its own port in this range; an
+	// agent requesting port 0 is assigned the first free one. Open this
+	// range in the cloud firewall/security list as well.
+	ExposePortMin = 55000
+	ExposePortMax = 65000
+
 	LogLevel  = "info"
 	LogFormat = "text"
 )
@@ -54,6 +61,8 @@ func main() {
 		TunnelUser:     TunnelUser,
 		TunnelPassword: TunnelPassword,
 		AllowAnyBind:   AllowAnyBind,
+		ExposePortMin:  ExposePortMin,
+		ExposePortMax:  ExposePortMax,
 	}, logger)
 	if err != nil {
 		exitErr(logger, "init: %v", err)
@@ -63,7 +72,7 @@ func main() {
 	defer stop()
 
 	logger.Info("starting rssh-server", "version", version, "listen", ListenAddr)
-	logger.Info("after agent connects use standard ssh", "example", "ssh -p 2223 root@141.147.61.240")
+	logger.Info("after agent connects use standard ssh", "example", "ssh -p 55000 root@141.147.61.240", "expose_range", fmt.Sprintf("%d-%d", ExposePortMin, ExposePortMax))
 
 	if err := srv.ListenAndServe(ctx); err != nil {
 		exitErr(logger, "serve: %v", err)

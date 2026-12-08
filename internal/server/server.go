@@ -26,6 +26,13 @@ type Config struct {
 	TunnelPassword string
 	// AllowAnyBind allows clients to request 0.0.0.0/:: binds.
 	AllowAnyBind bool
+	// ExposePortMin/ExposePortMax restrict the ports agents may expose on
+	// this server to the inclusive range [Min, Max] — several agents can
+	// run side by side, each on its own port inside the range. An agent
+	// requesting port 0 is assigned the first free port in the range.
+	// Both zero means no restriction (legacy behaviour).
+	ExposePortMin uint32
+	ExposePortMax uint32
 }
 
 // Server accepts SSH clients and serves reverse port forwards.
@@ -49,6 +56,9 @@ func New(cfg Config, log *slog.Logger) (*Server, error) {
 	}
 	if cfg.TunnelPassword == "" {
 		return nil, errors.New("tunnel password is required")
+	}
+	if err := cfg.validateExposeRange(); err != nil {
+		return nil, err
 	}
 
 	signer, err := agentssh.LoadOrCreateSigner(cfg.HostKeyFile)
@@ -152,22 +162,25 @@ func (s *Server) handleGlobalRequests(conn ssh.Conn, reqs <-chan *ssh.Request) {
 				replyFalse(req)
 				continue
 			}
-			if !s.bindAllowed(payload.BindAddr) {
-				s.log.Warn("forward bind denied", "user", conn.User(), "bind", payload.BindAddr, "port", payload.BindPort)
+			if !s.bindAllowed(payload.BindAddr) || !s.portAllowed(payload.BindPort) {
+				s.log.Warn("forward bind denied", "user", conn.User(), "bind", payload.BindAddr, "port", payload.BindPort,
+					"allowed_range", fmt.Sprintf("%d-%d", s.cfg.ExposePortMin, s.cfg.ExposePortMax))
 				replyFalse(req)
 				continue
 			}
-			addr := net.JoinHostPort(payload.BindAddr, strconv.Itoa(int(payload.BindPort)))
-			ln, err := net.Listen("tcp", addr)
+			ln, err := s.listenForward(payload.BindAddr, payload.BindPort)
 			if err != nil {
-				s.log.Warn("forward listen failed", "addr", addr, "err", err)
+				s.log.Warn("forward listen failed", "bind", payload.BindAddr, "port", payload.BindPort, "err", err)
 				replyFalse(req)
 				continue
 			}
 
+			// Key listeners by the actual bound address: for a dynamic
+			// (port 0) request that differs from the requested one, and
+			// cancel-tcpip-forward arrives with the actual port.
 			actualPort := uint32(ln.Addr().(*net.TCPAddr).Port)
 			mu.Lock()
-			listeners[addr] = ln
+			listeners[ln.Addr().String()] = ln
 			mu.Unlock()
 
 			s.log.Info("reverse forward registered", "user", conn.User(), "remote", conn.RemoteAddr().String(), "bind", payload.BindAddr, "port", actualPort)
@@ -199,6 +212,16 @@ func (s *Server) handleGlobalRequests(conn ssh.Conn, reqs <-chan *ssh.Request) {
 			if ln, ok := listeners[addr]; ok {
 				_ = ln.Close()
 				delete(listeners, addr)
+			} else {
+				// Fall back to matching by port (e.g. a "localhost" bind
+				// is stored under its resolved 127.0.0.1 address).
+				for key, ln := range listeners {
+					if tcp, ok := ln.Addr().(*net.TCPAddr); ok && uint32(tcp.Port) == payload.BindPort {
+						_ = ln.Close()
+						delete(listeners, key)
+						break
+					}
+				}
 			}
 			mu.Unlock()
 			s.log.Info("reverse forward cancelled", "user", conn.User(), "addr", addr)
@@ -216,6 +239,63 @@ func (s *Server) handleGlobalRequests(conn ssh.Conn, reqs <-chan *ssh.Request) {
 			replyFalse(req)
 		}
 	}
+}
+
+func (c Config) validateExposeRange() error {
+	if c.ExposePortMin == 0 && c.ExposePortMax == 0 {
+		return nil // unrestricted
+	}
+	if c.ExposePortMin == 0 || c.ExposePortMax == 0 {
+		return errors.New("expose port range: both min and max must be set, or neither")
+	}
+	if c.ExposePortMin > c.ExposePortMax {
+		return fmt.Errorf("expose port range: min %d > max %d", c.ExposePortMin, c.ExposePortMax)
+	}
+	if c.ExposePortMax > 65535 {
+		return fmt.Errorf("expose port range: max %d exceeds 65535", c.ExposePortMax)
+	}
+	return nil
+}
+
+func (s *Server) rangeConfigured() bool {
+	return s.cfg.ExposePortMin != 0 || s.cfg.ExposePortMax != 0
+}
+
+// portAllowed reports whether an agent may expose port on this server.
+// Port 0 is always allowed: it requests dynamic assignment, which
+// listenForward satisfies from inside the configured range.
+func (s *Server) portAllowed(port uint32) bool {
+	if !s.rangeConfigured() {
+		return true
+	}
+	if port == 0 {
+		return true
+	}
+	return port >= s.cfg.ExposePortMin && port <= s.cfg.ExposePortMax
+}
+
+// listenForward opens the listener for a tcpip-forward request, allocating
+// the first free port in the configured range when the agent asked for
+// port 0. Bind address and fixed ports are checked against the config.
+func (s *Server) listenForward(bindAddr string, bindPort uint32) (net.Listener, error) {
+	if !s.bindAllowed(bindAddr) {
+		return nil, fmt.Errorf("bind address %q not allowed", bindAddr)
+	}
+	if !s.portAllowed(bindPort) {
+		return nil, fmt.Errorf("port %d outside allowed range %d-%d", bindPort, s.cfg.ExposePortMin, s.cfg.ExposePortMax)
+	}
+	if bindPort != 0 || !s.rangeConfigured() {
+		return net.Listen("tcp", net.JoinHostPort(bindAddr, strconv.Itoa(int(bindPort))))
+	}
+	var lastErr error
+	for p := s.cfg.ExposePortMin; p <= s.cfg.ExposePortMax; p++ {
+		ln, err := net.Listen("tcp", net.JoinHostPort(bindAddr, strconv.Itoa(int(p))))
+		if err == nil {
+			return ln, nil
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("no free port in range %d-%d: %w", s.cfg.ExposePortMin, s.cfg.ExposePortMax, lastErr)
 }
 
 func (s *Server) bindAllowed(bindAddr string) bool {

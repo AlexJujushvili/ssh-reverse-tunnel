@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,18 +24,13 @@ var version = "dev"
 
 // ================== SETTINGS (edit here, then build) ==================
 const (
-	// Cloud server (rssh-server) address.
+	// სერვერის მისამართი (rssh-server).
 	ServerAddr = "141.147.61.240:2222"
 
 	// Password for this agent to authenticate to the cloud rssh-server.
 	// Must match the cloud server settings.
 	TunnelUser     = "tunnel"
 	TunnelPassword = "12345678"
-
-	// Port exposed on the cloud server for incoming SSH connections.
-	// After the agent connects, use a standard ssh client:
-	//   ssh -p 2223 root@141.147.61.240
-	ExposeOnCloud = "0.0.0.0:2223"
 
 	// Login for the STANDARD ssh client connecting to this remote machine (password only).
 	LoginUser     = "root"
@@ -50,6 +46,22 @@ const (
 	LogLevel  = "info"
 	LogFormat = "text"
 )
+
+// Ports exposed on the cloud server for incoming SSH/SFTP connections,
+// all forwarded to this machine's embedded SSH server. The cloud server
+// only allows ports in its configured range (55000-65000 by default):
+//
+//   - a fixed port, e.g. "0.0.0.0:55000" — then connect with
+//     ssh -p 55000 root@<cloud-ip>;
+//   - "0.0.0.0:0" — the server assigns the first free port in its range
+//     and the agent logs the actual port ("forwarding" remote=...).
+//
+// Several agents can run at once on the same cloud server as long as
+// their ports differ. Add more entries here to expose this same machine
+// on several cloud ports at once.
+var ExposeOnCloud = []string{
+	"0.0.0.0:55000",
+}
 
 // ========================================================
 
@@ -104,7 +116,9 @@ func main() {
 	cfg.Server.User = TunnelUser
 	cfg.Server.InsecureIgnoreHostKey = true
 	cfg.Auth = config.Auth{Password: TunnelPassword, Agent: false}
-	cfg.Forwards = []config.Forward{{RemoteAddr: ExposeOnCloud, LocalAddr: localAddr}}
+	for _, remoteAddr := range ExposeOnCloud {
+		cfg.Forwards = append(cfg.Forwards, config.Forward{RemoteAddr: remoteAddr, LocalAddr: localAddr})
+	}
 	cfg.Behavior.Reconnect = true
 	cfg.Behavior.ReconnectMinDelay = config.Duration(1 * time.Second)
 	cfg.Behavior.ReconnectMaxDelay = config.Duration(30 * time.Second)
@@ -121,8 +135,12 @@ func main() {
 		exitErr(logger, "tunnel: %v", err)
 	}
 
-	logger.Info("starting rssh-agent", "version", version, "cloud", ServerAddr, "expose_on_cloud", ExposeOnCloud)
-	logger.Info("after connect use standard ssh", "command", fmt.Sprintf("ssh -p %s %s@141.147.61.240", portOf(ExposeOnCloud), LoginUser))
+	logger.Info("starting rssh-agent", "version", version, "cloud", ServerAddr, "expose_on_cloud", strings.Join(ExposeOnCloud, ","))
+	if p := portOf(ExposeOnCloud[0]); p != "0" {
+		logger.Info("after connect use standard ssh", "command", fmt.Sprintf("ssh -p %s %s@141.147.61.240", p, LoginUser))
+	} else {
+		logger.Info("after connect use standard ssh", "note", "the cloud server assigns a free port from its range; see the 'forwarding' log line for the actual port")
+	}
 
 	if err := tun.Run(ctx); err != nil {
 		exitErr(logger, "run: %v", err)

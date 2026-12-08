@@ -50,7 +50,9 @@ func (t *Tunnel) runSession(ctx context.Context) error {
 			return fmt.Errorf("request remote forward %s: %w", f.RemoteAddr, err)
 		}
 		listeners[i] = ln
-		t.log.Info("forwarding", "remote", f.RemoteAddr, "local", f.LocalAddr)
+		// Log the listener's actual address: for a requested port 0 the
+		// server assigns the real port, which differs from f.RemoteAddr.
+		t.log.Info("forwarding", "remote", ln.Addr().String(), "local", f.LocalAddr)
 	}
 
 	serveCtx, cancelServe := context.WithCancel(ctx)
