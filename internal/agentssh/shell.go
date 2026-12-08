@@ -28,6 +28,22 @@ func defaultShell() string {
 	return "/bin/sh"
 }
 
+// sftpWorkingDir returns the directory SFTP sessions start in. On
+// Windows that is the root of the system drive (C:\ by default) rather
+// than the user's home, so clients opening a session land at a familiar
+// place and reach user folders by absolute path (e.g. /C:/Users/me).
+// Elsewhere it is the home directory, as before.
+func sftpWorkingDir() string {
+	if runtime.GOOS == "windows" {
+		drive := os.Getenv("SystemDrive")
+		if drive == "" {
+			drive = "C:"
+		}
+		return drive + `\`
+	}
+	return workingDir()
+}
+
 // workingDir returns the directory sessions start in.
 func workingDir() string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {

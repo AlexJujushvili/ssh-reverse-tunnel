@@ -149,8 +149,7 @@ SFTP:
 sftp -P 2223 root@141.147.61.240
 ```
 
-> SFTP-ისთვის დისტანციურ (remote) მანქანაზე დაყენებული უნდა იყოს `openssh-sftp-server` (ან `sftp-server` PATH-ში).
-> Ubuntu/Debian: `sudo apt install openssh-sftp-server`
+> SFTP-ს აგენტი თავად ემსახურება (ჩაშენებული SFTP სერვერი) — დისტანციურ მანქანაზე არაფრის დაყენება არ სჭირდება, Windows-ზეც მუშაობს. თუ სისტემური `sftp-server` ბინარი არსებობს, აგენტი უპირატესობას მას ანიჭებს.
 
 ## Firewall / პორტები
 
@@ -184,7 +183,7 @@ sudo ss -ltnp | grep -E '2222|2223'
 - **Connection refused / timeout 2223-ზე** — agent არ არის დაკავშირებული, ან firewall ბლოკავს. იხილეთ `rssh-agent.log` და cloud-ზე შეამოწმეთ `ss -ltnp | grep 2223`.
 - **agent ვერ უკავშირდება** — cloud-ზე `rssh-server` გაშვებულია? `2222` პორტი ღიაა? `TunnelPassword` server-სა და agent-ში ერთნაირია?
 - **`Permission denied` ბევრჯერ** — მომხმარებელი ან პაროლი არ ემთხვევა `LoginUser`/`LoginPassword`-ს.
-- **SFTP არ მუშაობს** — remote მანქანაზე დააყენეთ `openssh-sftp-server`.
+- **SFTP არ მუშაობს** — შეამოწმეთ `rssh-agent.log`: `password auth ok`-ის შემდეგ `start sftp failed`-ი ხომ არ წერია. (ჩაშენებული SFTP სერვერის გამო `openssh-sftp-server`-ის დაყენება აღარ არის საჭირო.)
 - **პორტი შეიცვალა, მაგრამ ძველი მუშაობს** — ძველი ბინარული ფაილი გაქვთ გაშვებული; გადააკომპილირეთ და თავიდან გაუშვით.
 
 ## უსაფრთხოების შენიშვნები

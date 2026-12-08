@@ -92,6 +92,21 @@ func TestDefaultShell(t *testing.T) {
 	}
 }
 
+func TestSFTPWorkingDir(t *testing.T) {
+	dir := sftpWorkingDir()
+	if runtime.GOOS == "windows" {
+		want := os.Getenv("SystemDrive")
+		if want == "" {
+			want = "C:"
+		}
+		if dir != want+`\` {
+			t.Fatalf("sftpWorkingDir() on Windows = %q, want %q", dir, want+`\`)
+		}
+	} else if dir != workingDir() {
+		t.Fatalf("sftpWorkingDir() = %q, want home %q", dir, workingDir())
+	}
+}
+
 func TestWorkingDir(t *testing.T) {
 	dir := workingDir()
 	if dir == "" || dir == "/" {

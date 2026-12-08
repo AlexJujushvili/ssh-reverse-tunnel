@@ -10,10 +10,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/creack/pty"
+	psftp "github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -350,13 +352,17 @@ func (s *Server) startSFTP(ch ssh.Channel) error {
 		"/usr/lib/ssh/sftp-server",
 		"/usr/libexec/sftp-server",
 	}
+	if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
+		candidates = append(candidates,
+			filepath.Join(sysRoot, "System32", "OpenSSH", "sftp-server.exe"))
+	}
 	for _, bin := range candidates {
 		if _, err := os.Stat(bin); err == nil {
 			cmd := exec.Command(bin)
 			cmd.Stdin = ch
 			cmd.Stdout = ch
 			cmd.Stderr = ch.Stderr()
-			cmd.Dir = workingDir()
+			cmd.Dir = sftpWorkingDir()
 			if err := cmd.Start(); err != nil {
 				return err
 			}
@@ -373,7 +379,7 @@ func (s *Server) startSFTP(ch ssh.Channel) error {
 		cmd.Stdin = ch
 		cmd.Stdout = ch
 		cmd.Stderr = ch.Stderr()
-		cmd.Dir = workingDir()
+		cmd.Dir = sftpWorkingDir()
 		if err := cmd.Start(); err != nil {
 			return err
 		}
@@ -383,7 +389,26 @@ func (s *Server) startSFTP(ch ssh.Channel) error {
 		}()
 		return nil
 	}
-	return errors.New("sftp-server not found on remote machine (install openssh-sftp-server)")
+	// No sftp-server binary anywhere (typical on Windows, where only the
+	// OpenSSH client is installed). Serve the subsystem in-process
+	// instead of failing the session: clients then work on any OS with
+	// nothing extra installed on the remote machine.
+	return s.startEmbeddedSFTP(ch)
+}
+
+// startEmbeddedSFTP starts the embedded (pure Go) SFTP server on ch.
+func (s *Server) startEmbeddedSFTP(ch ssh.Channel) error {
+	srv, err := psftp.NewServer(ch, psftp.WithServerWorkingDirectory(sftpWorkingDir()))
+	if err != nil {
+		return fmt.Errorf("embedded sftp server: %w", err)
+	}
+	go func() {
+		if err := srv.Serve(); err != nil && !errors.Is(err, io.EOF) {
+			s.log.Warn("embedded sftp server exited", "err", err)
+		}
+		_ = ch.Close()
+	}()
+	return nil
 }
 
 func isSafeEnvName(s string) bool {

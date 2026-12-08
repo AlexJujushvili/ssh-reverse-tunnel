@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	psftp "github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -160,6 +161,50 @@ func TestExecCommand(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "rssh-exec-test-ok") {
 		t.Fatalf("exec output = %q, want it to contain marker", out)
+	}
+}
+
+// Regression test: on Windows there is no sftp-server binary, which used
+// to fail the subsystem request ("sftp-server not found"). The agent must
+// serve SFTP itself so standard sftp clients can connect. Password auth
+// was never the problem — it succeeds, then the subsystem was refused.
+func TestSFTPSubsystem(t *testing.T) {
+	addr := startTestServer(t)
+	client := dialTestServer(t, addr, ssh.Password(testPassword))
+
+	sc, err := psftp.NewClient(client)
+	if err != nil {
+		t.Fatalf("sftp client (subsystem request): %v", err)
+	}
+	defer sc.Close()
+
+	// Absolute path: the session's default directory varies by OS
+	// (C:\ on Windows) and may not be writable for new files.
+	name := "/" + filepath.ToSlash(filepath.Join(t.TempDir(), "rssh_sftp_test_file.txt"))
+	defer sc.Remove(name)
+
+	w, err := sc.Create(name)
+	if err != nil {
+		t.Fatalf("sftp create: %v", err)
+	}
+	if _, err := w.Write([]byte("hello sftp")); err != nil {
+		t.Fatalf("sftp write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("sftp close: %v", err)
+	}
+
+	r, err := sc.Open(name)
+	if err != nil {
+		t.Fatalf("sftp open: %v", err)
+	}
+	data, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatalf("sftp read: %v", err)
+	}
+	if string(data) != "hello sftp" {
+		t.Fatalf("sftp round-trip = %q, want %q", data, "hello sftp")
 	}
 }
 
