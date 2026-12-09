@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>rssh — Reverse SSH Tunnel (Go) | დოკუმენტაცია</title>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300;1,400&family=JetBrains+Mono:wght@300;400;500&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root {
+  --bg: #080808;
+  --bg2: #0f0f0f;
+  --bg3: #161616;
+  --border: rgba(255,255,255,0.07);
+  --border2: rgba(255,255,255,0.12);
+  --gold: #c9a84c;
+  --gold2: #e8c87a;
+  --text: #e8e4dc;
+  --muted: #7a7670;
+  --mono: 'JetBrains Mono', monospace;
+  --serif: 'Cormorant Garamond', serif;
+  --sans: 'DM Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --pad: clamp(1.25rem, 5vw, 4rem);
+}
+
+html { scroll-behavior: smooth; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-weight: 300;
+  line-height: 1.75;
+  overflow-x: hidden;
+}
+@media (hover: hover) { body { cursor: none; } }
+
+/* Custom cursor — desktop only */
+.cursor, .cursor-ring { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .cursor {
+    display: block;
+    position: fixed;
+    width: 8px; height: 8px;
+    background: var(--gold);
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 9999;
+    transform: translate(-50%, -50%);
+  }
+  .cursor-ring {
+    display: block;
+    position: fixed;
+    width: 32px; height: 32px;
+    border: 1px solid rgba(201,168,76,0.4);
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 9998;
+    transform: translate(-50%, -50%);
+    transition: all 0.15s ease;
+  }
+}
+
+/* Noise overlay */
+body::before {
+  content: '';
+  position: fixed; inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.4;
+}
+
+/* ─── HERO ─── */
+#hero {
+  min-height: 68vh;
+  min-height: 68svh;
+  display: flex;
+  align-items: flex-end;
+  padding: 5rem var(--pad) 3.5rem;
+  position: relative;
+}
+.hero-line {
+  position: absolute;
+  right: var(--pad); top: 50%;
+  transform: translateY(-50%);
+  width: 1px; height: 40vh;
+  background: linear-gradient(to bottom, transparent, var(--gold), transparent);
+  opacity: 0.3;
+}
+@media (max-width: 480px) { .hero-line { display: none; } }
+
+.hero-content { max-width: 920px; width: 100%; }
+.hero-title {
+  font-family: var(--serif);
+  font-size: clamp(3rem, 10vw, 7.5rem);
+  font-weight: 300;
+  line-height: 0.98;
+  letter-spacing: -0.02em;
+  margin-bottom: 2rem;
+  opacity: 0;
+  animation: fadeUp 0.9s 0.2s forwards;
+  transition: filter 0.35s ease-out;
+}
+.hero-title.scrolling { filter: blur(4px); transition: filter 0.35s ease-in; }
+.hero-title em { font-style: italic; color: var(--gold); }
+.hero-desc {
+  font-size: clamp(0.95rem, 2.5vw, 1.1rem);
+  color: var(--muted);
+  max-width: 640px;
+  line-height: 1.85;
+  opacity: 0;
+  animation: fadeUp 0.9s 0.4s forwards;
+}
+.hero-desc strong { color: var(--text); font-weight: 400; }
+
+/* ─── DIVIDER ─── */
+.section-divider {
+  width: 100%; height: 1px;
+  background: var(--border);
+  position: relative;
+}
+.section-divider::before {
+  content: '';
+  position: absolute;
+  left: var(--pad); top: -1px;
+  width: 80px; height: 1px;
+  background: var(--gold);
+  opacity: 0.5;
+}
+
+/* ─── SECTIONS ─── */
+section {
+  padding: clamp(3.5rem, 8vw, 6.5rem) var(--pad);
+  position: relative;
+  z-index: 1;
+}
+section.alt-bg { background: var(--bg2); }
+
+.section-inner {
+  max-width: 1080px;
+}
+
+.section-num {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--gold);
+  letter-spacing: 0.22em;
+  margin-bottom: 0.75rem;
+  display: block;
+}
+.section-title {
+  font-family: var(--serif);
+  font-size: clamp(2rem, 6vw, 3.8rem);
+  font-weight: 300;
+  line-height: 1.08;
+  letter-spacing: -0.01em;
+  margin-bottom: clamp(2rem, 5vw, 3rem);
+}
+.section-title em { font-style: italic; color: var(--gold); }
+
+h3.sub-title {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--gold);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  margin: 2.5rem 0 1rem;
+}
+
+p.doc-p {
+  color: var(--muted);
+  font-size: clamp(0.95rem, 2.2vw, 1.05rem);
+  margin-bottom: 1.25rem;
+  max-width: 780px;
+}
+p.doc-p strong { color: var(--text); font-weight: 400; }
+
+/* Inline Code */
+code {
+  font-family: var(--mono);
+  font-size: 0.85em;
+  color: var(--gold2);
+  background: var(--bg3);
+  border: 1px solid var(--border2);
+  padding: 0.15rem 0.45rem;
+}
+
+/* Code Blocks */
+.code-block {
+  background: var(--bg3);
+  border: 1px solid var(--border2);
+  margin: 1.25rem 0 2rem;
+  position: relative;
+  max-width: 880px;
+  transition: border-color 0.3s;
+}
+.code-block:hover { border-color: rgba(201,168,76,0.35); }
+.code-block::before {
+  content: '';
+  position: absolute;
+  top: -1px; left: -1px;
+  width: 24px; height: 24px;
+  border-top: 1px solid var(--gold);
+  border-left: 1px solid var(--gold);
+  pointer-events: none;
+}
+.code-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.65rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--muted);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.copy-btn {
+  background: transparent;
+  border: 1px solid var(--border2);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 0.25rem 0.65rem;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.copy-btn:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+pre {
+  padding: 1.35rem 1.5rem;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  line-height: 1.65;
+  color: var(--text);
+}
+pre.ascii-art {
+  color: var(--gold2);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+/* Steps & Lists */
+.step-list {
+  list-style: none;
+  counter-reset: step-counter;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: 780px;
+  margin-top: 1.5rem;
+}
+.step-list li {
+  counter-increment: step-counter;
+  display: grid;
+  grid-template-columns: 42px 1fr;
+  gap: 1rem;
+  align-items: baseline;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.98rem;
+}
+.step-list li::before {
+  content: "0" counter(step-counter);
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: var(--gold);
+  letter-spacing: 0.1em;
+}
+.step-list li strong { color: var(--text); font-weight: 400; }
+
+.bullet-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 780px;
+  margin: 1rem 0 1.75rem;
+}
+.bullet-list li {
+  padding-left: 1.35rem;
+  position: relative;
+  color: var(--muted);
+  font-size: 0.96rem;
+}
+.bullet-list li::before {
+  content: '—';
+  position: absolute;
+  left: 0;
+  color: var(--gold);
+  font-family: var(--mono);
+}
+.bullet-list li strong { color: var(--text); font-weight: 400; }
+
+/* Tables */
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border2);
+  background: var(--bg3);
+  max-width: 880px;
+  margin: 1.5rem 0 2rem;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+th {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--gold);
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  padding: 1rem 1.35rem;
+  border-bottom: 1px solid var(--border2);
+  background: rgba(255,255,255,0.02);
+}
+td {
+  padding: 1rem 1.35rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+tr:last-child td { border-bottom: none; }
+tr:hover td { background: rgba(255,255,255,0.015); }
+
+/* Callout Box */
+.callout {
+  background: var(--bg3);
+  border: 1px solid var(--border2);
+  border-left: 2px solid var(--gold);
+  padding: 1.5rem 1.75rem;
+  max-width: 880px;
+  margin: 1.75rem 0;
+}
+.callout-label {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--gold);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  margin-bottom: 0.75rem;
+  display: block;
+}
+.callout p { color: var(--muted); font-size: 0.95rem; margin-bottom: 0; }
+.callout .bullet-list { margin: 0.5rem 0 0; }
+
+/* Troubleshooting Grid */
+.trouble-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+  max-width: 960px;
+}
+@media (max-width: 768px) { .trouble-grid { grid-template-columns: 1fr; } }
+.trouble-card {
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  padding: 1.75rem;
+  transition: border-color 0.3s;
+}
+.trouble-card:hover { border-color: var(--gold); }
+.trouble-title {
+  font-family: var(--serif);
+  font-size: 1.35rem;
+  font-weight: 400;
+  color: var(--gold2);
+  margin-bottom: 0.65rem;
+}
+.trouble-desc {
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.7;
+}
+
+/* ─── FOOTER ─── */
+footer {
+  padding: 2.25rem var(--pad);
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  position: relative;
+  z-index: 1;
+}
+footer span {
+  font-family: var(--mono);
+  font-size: 0.65rem;
+  color: var(--muted);
+  letter-spacing: 0.12em;
+}
+footer a {
+  color: var(--gold);
+  text-decoration: none;
+}
+
+/* ─── ANIMATIONS ─── */
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(24px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.reveal {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.65s ease, transform 0.65s ease;
+}
+.reveal-init {
+  opacity: 0;
+  transform: translateY(20px);
+}
+.reveal-init.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reveal, .reveal-init, .hero-title, .hero-desc {
+    animation: none !important;
+    transition: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+}
+</style>
+</head>
+<body>
+
+<div class="cursor" id="cursor"></div>
+<div class="cursor-ring" id="cursor-ring"></div>
+
+<main>
+
+  <!-- Hero -->
+  <section id="hero">
+    <div class="hero-line"></div>
+    <div class="hero-content">
+      <h1 class="hero-title"><br><em>Reverse SSH Tunnel</em></h1>
+      <p class="hero-desc">
+        ორი პატარა პროგრამა: აგენტი და სერვერი, რომელიც საშუალებას გაძლევთ დისტანციურ კომპიუტერზე (NAT/Firewall-ის გვერდის ავლით) დაუკავშირდეთ <strong>ჩვეულებრივი <code>ssh</code> კლიენტით</strong> მესამე მხარის სერვერის საშუალებით.
+      </p>
+    </div>
+  </section>
+
+  <div class="section-divider"></div>
+
+  <!-- 01. Architecture -->
+  <section id="architecture">
+    <div class="section-inner">
+      <span class="section-num reveal">01</span>
+      <h2 class="section-title reveal">როგორ <em>მუშაობს</em></h2>
+
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Network Topology</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre class="ascii-art">თქვენ (სტანდარტული ssh/sftp)
+    |
+    |  ssh -p 2223 root@141.147.61.240
+    v
+┌──────────────────────────────────────────┐
+│ Cloud server (საჯარო IP)                 │
+│ rssh-server :2222                        │
+│   └─ reverse listen 0.0.0.0:2223  &lt;------┼--- გამავალი SSH კავშირი (მუდმივი)
+└──────────────────────────────────────────┘          |
+                                         NAT/Firewall (შემომავალი არ საჭიროა)
+                                                      |
+                                           ┌──────────┴───────────┐
+                                           │ Remote PC (NAT-ში)   │
+                                           │ rssh-agent           │
+                                           │  ├─ ჩაშენებული SSH   │
+                                           │  └─ shell / sftp     │
+                                           └──────────────────────┘</pre>
+      </div>
+
+      <ol class="step-list reveal">
+        <li><div><strong><code>rssh-agent</code></strong> (დისტანციური მანქანა) აინიცირებს SSH სერვერს ლოკალურად და გამავალ კავშირს ხსნის მესამე მხარის სერვერზე (ტუნელი).</div></li>
+        <li><div>ტუნელზე ითხოვს reverse port forward-ს (<code>ExposeOnCloud</code>).</div></li>
+        <li><div>როცა ტუნელის ამ პორტზე ვინმე უკავშირდება, კავშირი agent-ს მიეწოდება და agent თავის ჩაშენებულ SSH-ზე დააკავშირებს.</div></li>
+        <li><div>თქვენ უკავშირდებით ჩვეულებრივი <code>ssh</code>/<code>scp</code>/<code>sftp</code> კლიენტით — სპეციალური კლიენტი არ გჭირდებათ.</div></li>
+      </ol>
+    </div>
+  </section>
+
+  <div class="section-divider"></div>
+
+  <!-- 02. Components -->
+  <section id="components" class="alt-bg">
+    <div class="section-inner">
+      <span class="section-num reveal">02</span>
+      <h2 class="section-title reveal">სისტემის <em>კომპონენტები</em></h2>
+
+      <div class="table-wrap reveal">
+        <table>
+          <thead>
+            <tr>
+              <th>ბინარი</th>
+              <th>სად ეშვება</th>
+              <th>რას აკეთებს</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>rssh-server</code></td>
+              <td>ტუნელის სერვერი (მაგ. <code>141.147.61.240</code>)</td>
+              <td>იღებს agent-ების reverse კავშირებს და ხსნის პორტს</td>
+            </tr>
+            <tr>
+              <td><code>rssh-agent</code></td>
+              <td>დისტანციურ კომპიუტერზე (NAT/Firewall-ის მიღმა)</td>
+              <td>უკავშირდება ტუნელის სერვერს და ასაჯაროებს ლოკალურ SSH-ს</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <div class="section-divider"></div>
+
+  <!-- 03. Configuration -->
+  <section id="config">
+    <div class="section-inner">
+      <span class="section-num reveal">03</span>
+      <h2 class="section-title reveal">კონფიგურაცია <em>(კოდში)</em></h2>
+      <p class="doc-p reveal">პარამეტრები იწერება უშუალოდ კოდში პროექტის კომპილირებამდე:</p>
+
+      <h3 class="sub-title reveal">1) Cloud: cmd/rssh-server/main.go</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Go · cmd/rssh-server/main.go</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre>ListenAddr       = "0.0.0.0:2222"        // agent-ების შემომავალი პორტი cloud-ზე
+HostKeyFileName  = "rssh_server_host_key" // შეიქმნება ავტომატურად პროგრამის გვერდით
+
+TunnelUser       = "tunnel"               // agent-ის ავტორიზაცია (უნდა ემთხვეოდეს agent-ს)
+TunnelPassword   = "ChangeThisStrongPassword123!" // agent-ის ავტორიზაცია (უნდა ემთხვეოდეს agent-ს)
+
+AllowAnyBind     = true                   // true = agent-ს შეუძლია 0.0.0.0-ზე გამოფენა (expose)
+LogLevel         = "info"</pre>
+      </div>
+
+      <h3 class="sub-title reveal">2) Remote/NAT: cmd/rssh-agent/main.go</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Go · cmd/rssh-agent/main.go</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre>ServerAddr     = "141.147.61.240:2222"    // cloud სერვერის მისამართი
+TunnelUser     = "tunnel"                 // იგივე, რაც server-ზე
+TunnelPassword = "ChangeThisStrongPassword123!" // იგივე, რაც server-ზე
+
+ExposeOnCloud  = "0.0.0.0:2223"           // cloud-ზე გამოსაჩენი პორტი
+
+LoginUser      = "root"                   // SSH ლოგინი (რასაც ssh-ში წერთ)
+LoginPassword  = "ChangeMeRemotePassword!" // SSH პაროლი (რასაც ssh ითხოვს)
+
+AgentHostKeyFileName = "rssh_agent_host_key" // შეიქმნება ავტომატურად
+Shell = ""                                 // ცარიელი = $SHELL ან /bin/sh</pre>
+      </div>
+
+      <div class="callout reveal">
+        <span class="callout-label">მნიშვნელოვანი: ორი პაროლია</span>
+        <ul class="bullet-list">
+          <li><code>TunnelPassword</code> — <strong>შიდა</strong> პაროლი agent↔server კავშირისთვის. ორივე ფაილში <strong>ერთნაირი</strong> უნდა იყოს. ამას SSH კლიენტში არ იყენებთ.</li>
+          <li><code>LoginPassword</code> — პაროლი, რომელსაც <strong>სტანდარტული <code>ssh</code></strong> ითხოვს დისტანციურზე შესვლისას (<code>LoginUser</code>-თან ერთად). ეს მხოლოდ agent-შია.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="section-divider"></div>
+
+  <!-- 04. Build -->
+  <section id="build" class="alt-bg">
+    <div class="section-inner">
+      <span class="section-num reveal">04</span>
+      <h2 class="section-title reveal">კომპილირება <em>(Build)</em></h2>
+      <p class="doc-p reveal">აწყობისთვის საჭიროა <strong>Go 1.22+</strong>.</p>
+
+      <h3 class="sub-title reveal">ლოკალური კომპილირება</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Bash</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre># cloud-ზე (Linux)
+go build -o rssh-server ./cmd/rssh-server
+
+# დისტანციურ მანქანაზე (იმავე OS/arch-ზე)
+go build -o rssh-agent ./cmd/rssh-agent</pre>
+      </div>
+
+      <h3 class="sub-title reveal">Cross-Compile (სხვა პლატფორმებისთვის)</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Bash · Cross-Compilation</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre># Windows agent
+GOOS=windows GOARCH=amd64 go build -o rssh-agent.exe ./cmd/rssh-agent
+
+# Linux agent
+GOOS=linux GOARCH=amd64 go build -o rssh-agent ./cmd/rssh-agent
+
+# Linux server
+GOOS=linux GOARCH=amd64 go build -o rssh-server ./cmd/rssh-server</pre>
+      </div>
+
+      <p class="doc-p reveal">ან გამოიყენეთ <code>make build</code> — აწყობს ორივე ბინარს <code>bin/</code> დირექტორიაში მიმდინარე პლატფორმისთვის.</p>
+
+      <div class="callout reveal">
+        <span class="callout-label">შენიშვნა</span>
+        <p>კოდის შეცვლის შემდეგ შესაბამისი ბინარული ფაილი ხელახლა უნდა ააწყოთ (დააბილდოთ).</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="section-divider"></div>
+
+  <!-- 05. Usage (Run, SSH, SCP/SFTP) -->
+  <section id="usage">
+    <div class="section-inner">
+      <span class="section-num reveal">05</span>
+      <h2 class="section-title reveal">გაშვება და <em>დაკავშირება</em></h2>
+
+      <h3 class="sub-title reveal">პროგრამის გაშვება</h3>
+      <p class="doc-p reveal">არგუმენტები არ სჭირდება — უბრალოდ გაუშვით:</p>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Bash</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre># 1) სერვერზე
+./rssh-server
+
+# 2) დისტანციურ (NAT-ის მიღმა) კომპიუტერზე
+./rssh-agent</pre>
+      </div>
+      <p class="doc-p reveal">
+        Windows-ზე <code>rssh-agent.exe</code>-ზე ორმაგი კლიკიც (double-click) საკმარისია. პროგრამა მუდმივად მუშაობს და კავშირის გაწყვეტისას ავტომატურად უკავშირდება თავიდან.
+      </p>
+      <ul class="bullet-list reveal">
+        <li>ლოგ ფაილები იქმნება პროგრამის გვერდით: <code>rssh-server.log</code> / <code>rssh-agent.log</code></li>
+        <li>Host key ფაილები: <code>rssh_server_host_key</code>, <code>rssh_agent_host_key</code></li>
+      </ul>
+
+      <h3 class="sub-title reveal">დაკავშირება (სტანდარტული SSH)</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>SSH Client</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre>ssh -p 2223 root@141.147.61.240</pre>
+      </div>
+      <ul class="bullet-list reveal">
+        <li><strong>პორტი:</strong> <code>ExposeOnCloud</code>-ის პორტი (ამ კონფიგურაციით <code>2223</code>)</li>
+        <li><strong>მომხმარებელი:</strong> <code>LoginUser</code> (ამ კონფიგურაციით <code>root</code>)</li>
+        <li><strong>პაროლი:</strong> <code>LoginPassword</code> (რაც agent-ის კოდში მიუთითეთ)</li>
+      </ul>
+
+      <h3 class="sub-title reveal">ფაილების გადაცემა (SCP / SFTP)</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>SCP &amp; SFTP</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre># SCP — ატვირთვა remote-ზე
+scp -P 2223 ./localfile.txt root@141.147.61.240:/tmp/
+
+# SCP — ჩამოტვირთვა remote-იდან
+scp -P 2223 root@141.147.61.240:/tmp/remotefile.txt ./
+
+# SFTP სესია
+sftp -P 2223 root@141.147.61.240</pre>
+      </div>
+      <div class="callout reveal">
+        <span class="callout-label">ჩაშენებული SFTP სერვერი</span>
+        <p>SFTP-ს აგენტი თავად ემსახურება (ჩაშენებული SFTP სერვერი) — დისტანციურ მანქანაზე არაფრის დაყენება არ სჭირდება, Windows-ზეც მუშაობს. თუ სისტემური <code>sftp-server</code> ბინარი არსებობს, აგენტი უპირატესობას მას ანიჭებს.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="section-divider"></div>
+
+  <!-- 06. Firewall -->
+  <section id="firewall" class="alt-bg">
+    <div class="section-inner">
+      <span class="section-num reveal">06</span>
+      <h2 class="section-title reveal">Firewall &amp; <em>პორტები</em></h2>
+      <p class="doc-p reveal">Cloud სერვერზე ღია უნდა იყოს შემდეგი TCP პორტები:</p>
+
+      <div class="table-wrap reveal">
+        <table>
+          <thead>
+            <tr>
+              <th>პორტი</th>
+              <th>ვინ უკავშირდება</th>
+              <th>მიზანი</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>2222/tcp</code></td>
+              <td>remote agent</td>
+              <td>agent → cloud მართვის/გვირაბის კავშირი</td>
+            </tr>
+            <tr>
+              <td><code>2223/tcp</code></td>
+              <td>თქვენი ssh კლიენტი</td>
+              <td>თქვენ → cloud → remote (გამოსაყენებელი SSH პორტი)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p class="doc-p reveal">Oracle Cloud-ზე ასევე გახსენით VCN Security List / NSG-ში (Ingress TCP <code>2222</code>, <code>2223</code>).</p>
+
+      <h3 class="sub-title reveal">Ubuntu (UFW / iptables) &amp; შემოწმება</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Bash · Firewall Rules</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre># UFW
+sudo ufw allow 2222/tcp
+sudo ufw allow 2223/tcp
+
+# ან iptables
+sudo iptables -I INPUT -p tcp --dport 2222 -j ACCEPT
+sudo iptables -I INPUT -p tcp --dport 2223 -j ACCEPT
+
+# მოსმენის შემოწმება cloud-ზე (2223 გამოჩნდება მხოლოდ agent-ის მიერთების შემდეგ)
+sudo ss -ltnp | grep -E '2222|2223'</pre>
+      </div>
+    </div>
+  </section>
+
+  <div class="section-divider"></div>
+
+  <!-- 07. Troubleshooting -->
+  <section id="troubleshoot">
+    <div class="section-inner">
+      <span class="section-num reveal">07</span>
+      <h2 class="section-title reveal">პრობლემების <em>მოგვარება</em></h2>
+
+      <div class="trouble-grid">
+        <div class="trouble-card reveal">
+          <h3 class="trouble-title">SSH პაროლი არ მიიღება</h3>
+          <p class="trouble-desc">შეამოწმეთ <code>LoginPassword</code>/<code>LoginUser</code> <em>agent</em>-ის კოდში და დარწმუნდით, რომ agent ხელახლა ააწყვეთ და გაუშვით ახალი ბინარით. (<code>TunnelPassword</code> არ არის SSH login-ის პაროლი.)</p>
+        </div>
+        <div class="trouble-card reveal">
+          <h3 class="trouble-title">Connection refused / timeout 2223-ზე</h3>
+          <p class="trouble-desc">agent არ არის დაკავშირებული, ან firewall ბლოკავს. იხილეთ <code>rssh-agent.log</code> და cloud-ზე შეამოწმეთ <code>ss -ltnp | grep 2223</code>.</p>
+        </div>
+        <div class="trouble-card reveal">
+          <h3 class="trouble-title">agent ვერ უკავშირდება</h3>
+          <p class="trouble-desc">cloud-ზე <code>rssh-server</code> გაშვებულია? <code>2222</code> პორტი ღიაა? <code>TunnelPassword</code> server-სა და agent-ში ერთნაირია?</p>
+        </div>
+        <div class="trouble-card reveal">
+          <h3 class="trouble-title">Permission denied ბევრჯერ</h3>
+          <p class="trouble-desc">მომხმარებელი ან პაროლი არ ემთხვევა <code>LoginUser</code>/<code>LoginPassword</code>-ს.</p>
+        </div>
+        <div class="trouble-card reveal">
+          <h3 class="trouble-title">SFTP არ მუშაობს</h3>
+          <p class="trouble-desc">შეამოწმეთ <code>rssh-agent.log</code>: <code>password auth ok</code>-ის შემდეგ <code>start sftp failed</code>-ი ხომ არ წერია. (ჩაშენებული SFTP სერვერის გამო <code>openssh-sftp-server</code>-ის დაყენება აღარ არის საჭირო.)</p>
+        </div>
+        <div class="trouble-card reveal">
+          <h3 class="trouble-title">პორტი შეიცვალა, ძველი მუშაობს</h3>
+          <p class="trouble-desc">ძველი ბინარული ფაილი გაქვთ გაშვებული; გადააკომპილირეთ და თავიდან გაუშვით ახალი ბინარული ფაილი.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="section-divider"></div>
+
+  <!-- 08. Security & Structure -->
+  <section id="security" class="alt-bg">
+    <div class="section-inner">
+      <span class="section-num reveal">08</span>
+      <h2 class="section-title reveal">უსაფრთხოება &amp; <em>სტრუქტურა</em></h2>
+
+      <div class="callout reveal">
+        <span class="callout-label">უსაფრთხოების შენიშვნები</span>
+        <ul class="bullet-list">
+          <li>კომპილირებამდე შეცვალეთ ორივე პაროლი ძლიერი მნიშვნელობებით.</li>
+          <li><code>LoginPassword</code>/<code>TunnelPassword</code> ინახება კოდში — ბინარული ფაილი ან კოდი არ გააზიაროთ.</li>
+          <li>firewall-ში <code>2223</code> (SSH exposed port) შეზღუდეთ თქვენი IP მისამართით, თუ შესაძლებელია.</li>
+          <li><code>2222</code> (agent port) ასევე სასურველია შეიზღუდოს remote მანქანის IP მისამართით.</li>
+          <li>agent გამავალ კავშირს იყენებს (reverse tunnel) — remote მხარეს შემომავალი (inbound) port forwarding არ გჭირდებათ.</li>
+        </ul>
+      </div>
+
+      <h3 class="sub-title reveal">ტესტები</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Go Test</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre>go test -count=1 ./...</pre>
+      </div>
+
+      <h3 class="sub-title reveal">პროექტის სტრუქტურა</h3>
+      <div class="code-block reveal">
+        <div class="code-head">
+          <span>Repository Layout</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre>cmd/
+  rssh-server/   # cloud relay (entrypoint)
+  rssh-agent/    # remote agent + embedded SSH server (entrypoint)
+internal/
+  server/        # cloud-side reverse-forward SSH server
+  agentssh/      # embedded SSH server (shell/exec/sftp, password auth)
+  tunnel/        # reverse tunnel client + reconnect + keepalive
+  auth/          # SSH auth helpers
+  config/        # config/types used by tunnel</pre>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <span>rssh — Reverse SSH Tunnel (Go)</span>
+  <span>Documentation · <a href="#">Top ↑</a></span>
+</footer>
+
+<script>
+/* Custom Cursor */
+const cursor = document.getElementById('cursor');
+const ring   = document.getElementById('cursor-ring');
+let mx = 0, my = 0, rx = 0, ry = 0;
+if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+  document.addEventListener('mousemove', e => {
+    mx = e.clientX; my = e.clientY;
+    cursor.style.left = mx + 'px';
+    cursor.style.top  = my + 'px';
+  });
+  (function tick() {
+    rx += (mx - rx) * 0.12;
+    ry += (my - ry) * 0.12;
+    ring.style.left = rx + 'px';
+    ring.style.top  = ry + 'px';
+    requestAnimationFrame(tick);
+  })();
+  document.querySelectorAll('a, button').forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      ring.style.transform   = 'translate(-50%,-50%) scale(1.6)';
+      ring.style.borderColor = 'rgba(201,168,76,0.7)';
+    });
+    el.addEventListener('mouseleave', () => {
+      ring.style.transform   = 'translate(-50%,-50%) scale(1)';
+      ring.style.borderColor = 'rgba(201,168,76,0.4)';
+    });
+  });
+}
+
+/* Hero title blur while scrolling */
+const heroTitle = document.querySelector('.hero-title');
+let heroScrollTimer;
+window.addEventListener('scroll', () => {
+  heroTitle.classList.add('scrolling');
+  clearTimeout(heroScrollTimer);
+  heroScrollTimer = setTimeout(() => heroTitle.classList.remove('scrolling'), 150);
+}, { passive: true });
+
+/* Safe Scroll Reveal with fallback */
+const revealEls = Array.from(document.querySelectorAll('.reveal'));
+function showEl(el) {
+  el.classList.add('visible');
+  el.style.opacity = '1';
+  el.style.transform = 'translateY(0)';
+}
+
+if ('IntersectionObserver' in window) {
+  revealEls.forEach(el => el.classList.add('reveal-init'));
+  const obs = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        showEl(entry.target);
+        obs.unobserve(entry.target);
+      }
+    });
+  }, { threshold: 0.01, rootMargin: '0px 0px -20px 0px' });
+
+  revealEls.forEach(el => obs.observe(el));
+
+  function revealVisibleOnScroll() {
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    revealEls.forEach(el => {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < vh + 80) {
+        showEl(el);
+      }
+    });
+  }
+  window.addEventListener('scroll', revealVisibleOnScroll, { passive: true });
+  setTimeout(() => revealEls.forEach(showEl), 1200);
+} else {
+  revealEls.forEach(showEl);
+}
+
+/* Copy code */
+function copyCode(btn) {
+  const pre = btn.closest('.code-block').querySelector('pre');
+  navigator.clipboard.writeText(pre.innerText).then(() => {
+    const orig = btn.innerText;
+    btn.innerText = 'Copied ✓';
+    btn.style.borderColor = 'var(--gold)';
+    btn.style.color = 'var(--gold)';
+    setTimeout(() => {
+      btn.innerText = orig;
+      btn.style.borderColor = '';
+      btn.style.color = '';
+    }, 1600);
+  });
+}
+</script>
+</body>
+</html>
