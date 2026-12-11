@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -43,8 +42,10 @@ const (
 	// $SHELL or /bin/sh elsewhere). You may set e.g. "powershell.exe".
 	Shell = ""
 
-	LogLevel  = "info"
-	LogFormat = "text"
+	// Only warnings/errors are shown; info records are filtered out by the
+	// status handler (see status.go). Keep "info" so the green "connected"
+	// status is not lost.
+	LogLevel = "info"
 )
 
 // Ports exposed on the cloud server for incoming SSH/SFTP connections,
@@ -68,9 +69,11 @@ var ExposeOnCloud = []string{
 func main() {
 	// No log file on the agent: it would grow without bound (e.g. a
 	// reconnect warning every ~30s during a long outage) and eventually
-	// fill the disk. Logs go to stderr only; the cloud server keeps the
-	// durable log file (rssh-server.log next to rssh-server).
-	logger := newLogger(LogLevel, LogFormat)
+	// fill the disk. The console shows only a compact status view
+	// (status.go); the cloud server keeps the durable log file
+	// (rssh-server.log next to rssh-server).
+	logger, status := newStatusLogger(LogLevel)
+	status.Printf(colorDim, "[i] connecting to %s ...", ServerAddr)
 
 	hostKeyPath := filepath.Join(exeDir(), AgentHostKeyFileName)
 	hostSigner, err := agentssh.LoadOrCreateSigner(hostKeyPath)
@@ -124,7 +127,7 @@ func main() {
 	cfg.Behavior.ReconnectMaxDelay = config.Duration(30 * time.Second)
 	cfg.Behavior.KeepAliveInterval = config.Duration(20 * time.Second)
 	cfg.Behavior.KeepAliveTimeout = config.Duration(10 * time.Second)
-	cfg.Log = config.Log{Level: LogLevel, Format: LogFormat}
+	cfg.Log = config.Log{Level: LogLevel, Format: "text"}
 
 	if err := cfg.Validate(); err != nil {
 		exitErr(logger, "config: %v", err)
@@ -135,16 +138,10 @@ func main() {
 		exitErr(logger, "tunnel: %v", err)
 	}
 
-	logger.Info("starting rssh-agent", "version", version, "cloud", ServerAddr, "expose_on_cloud", strings.Join(ExposeOnCloud, ","))
-	if p := portOf(ExposeOnCloud[0]); p != "0" {
-		logger.Info("after connect use standard ssh", "command", fmt.Sprintf("ssh -p %s %s@141.147.61.240", p, LoginUser))
-	} else {
-		logger.Info("after connect use standard ssh", "note", "the cloud server assigns a free port from its range; see the 'forwarding' log line for the actual port")
-	}
-
 	if err := tun.Run(ctx); err != nil {
 		exitErr(logger, "run: %v", err)
 	}
+	status.Printf(colorDim, "[i] stopped")
 }
 
 func exeDir() string {
@@ -153,36 +150,6 @@ func exeDir() string {
 		return "."
 	}
 	return filepath.Dir(exe)
-}
-
-func portOf(addr string) string {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return addr
-	}
-	return port
-}
-
-func newLogger(levelStr, format string) *slog.Logger {
-	var level slog.Level
-	switch levelStr {
-	case "debug":
-		level = slog.LevelDebug
-	case "warn":
-		level = slog.LevelWarn
-	case "error":
-		level = slog.LevelError
-	default:
-		level = slog.LevelInfo
-	}
-	opts := &slog.HandlerOptions{Level: level}
-	var h slog.Handler
-	if format == "json" {
-		h = slog.NewJSONHandler(os.Stderr, opts)
-	} else {
-		h = slog.NewTextHandler(os.Stderr, opts)
-	}
-	return slog.New(h)
 }
 
 func exitErr(logger *slog.Logger, format string, v ...any) {
