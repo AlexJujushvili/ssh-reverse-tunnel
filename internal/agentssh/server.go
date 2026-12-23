@@ -11,10 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 
-	"github.com/creack/pty"
 	psftp "github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -157,7 +155,7 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		termName     = "xterm-256color"
 		win          = ptyWin{Cols: 80, Rows: 24}
 		env          []string
-		ptmx         *os.File
+		shellPty     shellPTY
 		started      bool
 	)
 
@@ -172,37 +170,36 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		}
 		started = true
 
+		dir := workingDir()
+		childEnv := append(os.Environ(), fmt.Sprintf("TERM=%s", termName))
+		childEnv = append(childEnv, env...)
+		childEnv = withRemotePrompt(shell, hasCommand, childEnv)
+
 		makeCmd := func() *exec.Cmd {
 			c := makeShellCommand(shell, command, hasCommand)
-			c.Env = append(os.Environ(), fmt.Sprintf("TERM=%s", termName))
-			c.Env = append(c.Env, env...)
-			c.Env = withRemotePrompt(shell, hasCommand, c.Env)
-			c.Dir = workingDir()
+			c.Env = childEnv
+			c.Dir = dir
 			hideWindow(c)
 			return c
 		}
 
-		// creack/pty has no Windows implementation: StartWithSize always
-		// returns ErrUnsupported there. A PTY is a nice-to-have (line
-		// editing, ^C, job control), not a prerequisite for a shell, so
-		// never fail the session over it — fall back to plain pipes,
-		// which cmd.exe/PowerShell/sh all happily run over.
+		// An SSH pty request gives the remote program a real terminal:
+		// Unix uses a kernel pty, Windows uses ConPTY. Both support raw
+		// mode, window resizing and full-screen TUI applications. If no
+		// PTY can be started, fall back to plain pipes, which
+		// cmd.exe/PowerShell/sh all happily run over.
 		var c *exec.Cmd
 		usePty := false
-		if ptyRequested && runtime.GOOS != "windows" {
-			c = makeCmd()
-			f, err := pty.StartWithSize(c, &pty.Winsize{Cols: uint16(win.Cols), Rows: uint16(win.Rows), X: uint16(win.X), Y: uint16(win.Y)})
+		if ptyRequested {
+			p, err := startShellPTY(shell, command, hasCommand, childEnv, dir, win)
 			if err == nil {
-				ptmx = f
+				shellPty = p
 				usePty = true
-				go func() { _, _ = io.Copy(f, ch) }()
-				go func() { _, _ = io.Copy(ch, f) }()
+				go func() { _, _ = io.Copy(p, ch) }()
+				go func() { _, _ = io.Copy(ch, p) }()
 			} else {
 				s.log.Warn("start pty failed; falling back to piped shell", "err", err, "shell", shell)
-				c = nil // StartWithSize may have attempted Start on c; use a fresh Cmd.
 			}
-		} else if ptyRequested {
-			s.log.Info("pty requested but not available on this platform; using piped shell", "shell", shell)
 		}
 
 		if !usePty {
@@ -240,8 +237,14 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			go func() { _, _ = io.Copy(ch.Stderr(), stderr) }()
 		}
 
+		var wait func() error
+		if usePty {
+			wait = shellPty.Wait
+		} else {
+			wait = c.Wait
+		}
 		go func() {
-			err := c.Wait()
+			err := wait()
 			status := struct{ Status uint32 }{Status: 0}
 			if err != nil {
 				var exitErr *exec.ExitError
@@ -253,8 +256,8 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			}
 			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(&status))
 			_ = ch.Close()
-			if ptmx != nil {
-				_ = ptmx.Close()
+			if shellPty != nil {
+				_ = shellPty.Close()
 			}
 		}()
 		return nil
@@ -279,8 +282,8 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			}
 		case "window-change":
 			w, ok := parseWinSize(req.Payload)
-			if ok && ptmx != nil {
-				_ = pty.Setsize(ptmx, &pty.Winsize{Cols: uint16(w.Cols), Rows: uint16(w.Rows), X: uint16(w.X), Y: uint16(w.Y)})
+			if ok && shellPty != nil {
+				_ = shellPty.Resize(uint16(w.Cols), uint16(w.Rows))
 			}
 		case "env":
 			var kv struct{ Name, Value string }

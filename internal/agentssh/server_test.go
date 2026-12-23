@@ -1,7 +1,7 @@
 package agentssh
 
 import (
-	"bufio"
+	"bytes"
 	"io"
 	"log/slog"
 	"net"
@@ -62,11 +62,16 @@ func dialTestServer(t *testing.T, addr string, methods ...ssh.AuthMethod) *ssh.C
 	return client
 }
 
-func scanLines(r io.Reader, lines chan<- string) {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		lines <- scanner.Text()
+func readChunks(r io.Reader, chunks chan<- []byte) {
+	buf := make([]byte, 4096)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunks <- append([]byte(nil), buf[:n]...)
+		}
+		if err != nil {
+			return
+		}
 	}
 }
 
@@ -103,30 +108,31 @@ func TestInteractiveShellWithPTY(t *testing.T) {
 		t.Fatalf("shell request failed: %v", err)
 	}
 
-	lines := make(chan string, 100)
-	go scanLines(stdout, lines)
-	go scanLines(stderr, lines)
+	chunks := make(chan []byte, 100)
+	go readChunks(stdout, chunks)
+	go readChunks(stderr, chunks)
+
+	// Give the shell a moment to bring up its terminal (ConPTY in
+	// particular drops input that arrives before the console is ready).
+	time.Sleep(300 * time.Millisecond)
 
 	const marker = "rssh-pty-test-ok"
-	// Simulate a real terminal: keystrokes arrive one by one and Enter
-	// is CR (\r), not LF. Over the Windows pipe fallback the server must
-	// echo and turn CR into a submitted line, or the user sees nothing.
-	for _, b := range []byte("echo " + marker + "\r") {
-		if _, err := stdin.Write([]byte{b}); err != nil {
-			t.Fatalf("write command: %v", err)
-		}
+	// Simulate a real terminal: a line terminated by Enter (CR, not LF).
+	if _, err := stdin.Write([]byte("echo " + marker + "\r")); err != nil {
+		t.Fatalf("write command: %v", err)
 	}
 
-	var seen []string
+	// The marker appears twice: once echoed back in the typed command and
+	// once as the command's output. ConPTY redraws the prompt without a
+	// trailing newline, so scan the raw stream instead of whole lines.
+	var seen []byte
 	deadline := time.After(15 * time.Second)
 found:
 	for {
 		select {
-		case line := <-lines:
-			seen = append(seen, line)
-			// Exact match: on a real PTY the echoed command line
-			// also contains the marker, the command output does not.
-			if strings.TrimSpace(line) == marker {
+		case chunk := <-chunks:
+			seen = append(seen, chunk...)
+			if bytes.Count(seen, []byte(marker)) >= 2 {
 				break found
 			}
 		case <-deadline:
@@ -134,7 +140,7 @@ found:
 		}
 	}
 
-	_, _ = io.WriteString(stdin, "exit\n")
+	_, _ = io.WriteString(stdin, "exit\r")
 	done := make(chan error, 1)
 	go func() { done <- session.Wait() }()
 	select {

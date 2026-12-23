@@ -97,21 +97,28 @@ func withRemotePrompt(shell string, hasCommand bool, env []string) []string {
 // Passing sh-style flags (-l/-c) to cmd.exe or PowerShell makes them exit
 // immediately, which surfaces to SSH clients as "shell request failed".
 func makeShellCommand(shell, command string, hasCommand bool) *exec.Cmd {
+	name, args := shellArgs(shell, command, hasCommand)
+	return exec.Command(name, args...)
+}
+
+// shellArgs returns the executable and arguments for shell, following the
+// argument conventions documented in makeShellCommand.
+func shellArgs(shell, command string, hasCommand bool) (string, []string) {
 	switch shellBase(shell) {
 	case "cmd":
 		if hasCommand {
-			return exec.Command(shell, "/c", command)
+			return shell, []string{"/c", command}
 		}
-		return exec.Command(shell)
+		return shell, nil
 	case "powershell", "pwsh":
 		if hasCommand {
-			return exec.Command(shell, "-Command", command)
+			return shell, []string{"-Command", command}
 		}
-		return exec.Command(shell)
+		return shell, nil
 	default:
 		if hasCommand {
-			return exec.Command(shell, "-c", command)
+			return shell, []string{"-c", command}
 		}
-		return exec.Command(shell, "-l")
+		return shell, []string{"-l"}
 	}
 }

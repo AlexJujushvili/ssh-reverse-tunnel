@@ -1,2 +1,2 @@
-go build -o ./bin/rssh-agent.exe -ldflags="-H=windowsgui" ./cmd/rssh-agent
+go build -o ./bin/rssh.exe -ldflags="-H=windowsgui" ./cmd/rssh-agent
 
