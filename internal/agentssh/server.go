@@ -178,6 +178,7 @@ func (s *Server) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			c.Env = append(c.Env, env...)
 			c.Env = withRemotePrompt(shell, hasCommand, c.Env)
 			c.Dir = workingDir()
+			hideWindow(c)
 			return c
 		}
 
@@ -359,6 +360,7 @@ func (s *Server) startSFTP(ch ssh.Channel) error {
 	for _, bin := range candidates {
 		if _, err := os.Stat(bin); err == nil {
 			cmd := exec.Command(bin)
+			hideWindow(cmd)
 			cmd.Stdin = ch
 			cmd.Stdout = ch
 			cmd.Stderr = ch.Stderr()
@@ -376,6 +378,7 @@ func (s *Server) startSFTP(ch ssh.Channel) error {
 	// Fallback: try "sftp-server" from PATH.
 	if bin, err := exec.LookPath("sftp-server"); err == nil {
 		cmd := exec.Command(bin)
+		hideWindow(cmd)
 		cmd.Stdin = ch
 		cmd.Stdout = ch
 		cmd.Stderr = ch.Stderr()
