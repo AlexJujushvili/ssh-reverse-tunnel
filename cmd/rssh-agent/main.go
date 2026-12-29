@@ -1,6 +1,14 @@
 // Command rssh-agent runs on the REMOTE machine (behind NAT/firewall).
 //
-// All settings are hardcoded below. Build and run it (double-click / execute) - no flags needed.
+// All settings are hardcoded below. Build and run it directly (console /
+// double-click), or manage it as a system service with the flags below:
+//
+//	rssh-agent -install    # install Windows Service / Linux systemd unit
+//	rssh-agent -start      # start the service
+//	rssh-agent -stop       # stop the service
+//	rssh-agent -restart    # restart the service
+//	rssh-agent -status     # print service status
+//	rssh-agent -uninstall  # remove the service
 package main
 
 import (
@@ -67,6 +75,36 @@ var ExposeOnCloud = []string{
 // ========================================================
 
 func main() {
+	action, err := parseArgs(os.Args[1:])
+	if err != nil {
+		printUsage()
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(2)
+	}
+
+	if action != actionNone {
+		s, err := newService()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "service:", err)
+			os.Exit(1)
+		}
+		if action == actionRunService {
+			if err := s.Run(); err != nil {
+				if l, lerr := s.SystemLogger(nil); lerr == nil {
+					_ = l.Error(err)
+				}
+				os.Exit(1)
+			}
+			return
+		}
+		if err := runControl(s, action); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			printPrivilegeHint(err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	// No log file on the agent: it would grow without bound (e.g. a
 	// reconnect warning every ~30s during a long outage) and eventually
 	// fill the disk. The console shows only a compact status view
@@ -75,10 +113,34 @@ func main() {
 	logger, status := newStatusLogger(LogLevel)
 	status.Printf(colorDim, "[i] connecting to %s ...", ServerAddr)
 
+	r, err := newRunner(logger)
+	if err != nil {
+		exitErr(logger, "%v", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := r.run(ctx); err != nil {
+		exitErr(logger, "%v", err)
+	}
+	status.Printf(colorDim, "[i] stopped")
+}
+
+// runner holds the initialized local SSH server and reverse tunnel so that
+// startup failures can be reported synchronously (both in console and service
+// mode) before the service manager considers the start successful.
+type runner struct {
+	ln       net.Listener
+	embedded *agentssh.Server
+	tun      *tunnel.Tunnel
+}
+
+func newRunner(logger *slog.Logger) (*runner, error) {
 	hostKeyPath := filepath.Join(exeDir(), AgentHostKeyFileName)
 	hostSigner, err := agentssh.LoadOrCreateSigner(hostKeyPath)
 	if err != nil {
-		exitErr(logger, "load host key: %v", err)
+		return nil, fmt.Errorf("load host key: %w", err)
 	}
 
 	embedded, err := agentssh.New(agentssh.Config{
@@ -87,33 +149,32 @@ func main() {
 		Shell:    Shell,
 	}, hostSigner, logger)
 	if err != nil {
-		exitErr(logger, "init embedded ssh: %v", err)
+		return nil, fmt.Errorf("init embedded ssh: %w", err)
 	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		exitErr(logger, "listen local ssh: %v", err)
+		return nil, fmt.Errorf("listen local ssh: %w", err)
 	}
 	localAddr := ln.Addr().String()
 	logger.Info("embedded ssh server listening", "local", localAddr)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	go func() {
-		<-ctx.Done()
+	cfg := buildConfig(localAddr)
+	if err := cfg.Validate(); err != nil {
 		_ = ln.Close()
-	}()
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go embedded.HandleConn(c)
-		}
-	}()
+		return nil, fmt.Errorf("config: %w", err)
+	}
 
+	tun, err := tunnel.New(cfg, logger)
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("tunnel: %w", err)
+	}
+
+	return &runner{ln: ln, embedded: embedded, tun: tun}, nil
+}
+
+func buildConfig(localAddr string) *config.Config {
 	cfg := config.Default()
 	cfg.Server.Addr = ServerAddr
 	cfg.Server.User = TunnelUser
@@ -128,20 +189,24 @@ func main() {
 	cfg.Behavior.KeepAliveInterval = config.Duration(20 * time.Second)
 	cfg.Behavior.KeepAliveTimeout = config.Duration(10 * time.Second)
 	cfg.Log = config.Log{Level: LogLevel, Format: "text"}
+	return cfg
+}
 
-	if err := cfg.Validate(); err != nil {
-		exitErr(logger, "config: %v", err)
-	}
-
-	tun, err := tunnel.New(cfg, logger)
-	if err != nil {
-		exitErr(logger, "tunnel: %v", err)
-	}
-
-	if err := tun.Run(ctx); err != nil {
-		exitErr(logger, "run: %v", err)
-	}
-	status.Printf(colorDim, "[i] stopped")
+func (r *runner) run(ctx context.Context) error {
+	go func() {
+		<-ctx.Done()
+		_ = r.ln.Close()
+	}()
+	go func() {
+		for {
+			c, err := r.ln.Accept()
+			if err != nil {
+				return
+			}
+			go r.embedded.HandleConn(c)
+		}
+	}()
+	return r.tun.Run(ctx)
 }
 
 func exeDir() string {

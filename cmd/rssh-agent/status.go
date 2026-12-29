@@ -108,24 +108,25 @@ func (h *statusHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 // WithGroup is a no-op for the same reason.
 func (h *statusHandler) WithGroup(string) slog.Handler { return h }
 
-func newStatusLogger(levelStr string) (*slog.Logger, *statusHandler) {
-	var level slog.Level
+func parseLogLevel(levelStr string) slog.Level {
 	switch strings.ToLower(levelStr) {
 	case "debug":
-		level = slog.LevelDebug
+		return slog.LevelDebug
 	case "warn":
-		level = slog.LevelWarn
+		return slog.LevelWarn
 	case "error":
-		level = slog.LevelError
+		return slog.LevelError
 	default:
-		level = slog.LevelInfo
+		return slog.LevelInfo
 	}
+}
 
+func newStatusLogger(levelStr string) (*slog.Logger, *statusHandler) {
 	out := os.Stdout
 	h := &statusHandler{
 		out:   out,
 		color: colorEnabled(out),
-		level: level,
+		level: parseLogLevel(levelStr),
 		cloud: cloudHost(ServerAddr),
 		user:  LoginUser,
 	}

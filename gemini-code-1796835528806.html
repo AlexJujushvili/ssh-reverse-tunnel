@@ -449,9 +449,9 @@ footer a {
   <section id="hero">
     <div class="hero-line"></div>
     <div class="hero-content">
-      <h1 class="hero-title"><br><em>Reverse SSH Tunnel</em></h1>
+      <h1 class="hero-title"><br><em>RSSH</em></h1>
       <p class="hero-desc">
-        ორი პატარა პროგრამა: აგენტი და სერვერი, რომელიც საშუალებას გაძლევთ დისტანციურ კომპიუტერზე (NAT/Firewall-ის გვერდის ავლით) დაუკავშირდეთ <strong>ჩვეულებრივი <code>ssh</code> კლიენტით</strong> მესამე მხარის სერვერის საშუალებით.
+        ორი პატარა პროგრამა: აგენტი და სერვერი (shh და sshd) რომელიც საშუალებას გაძლევთ დისტანციურ კომპიუტერზე (NAT/Firewall-ის გვერდის ავლით) დაუკავშირდეთ <strong>ჩვეულებრივი <code>ssh</code> კლიენტით</strong> მესამე მხარის სერვერის საშუალებით.
       </p>
     </div>
   </section>
@@ -469,23 +469,26 @@ footer a {
           <span>Network Topology</span>
           <button class="copy-btn" onclick="copyCode(this)">Copy</button>
         </div>
-        <pre class="ascii-art">თქვენ (სტანდარტული ssh/sftp)
+        <pre class="ascii-art">
+    თქვენ (SSH / SFTP სტანდარტული კლიენტი)
     |
-    |  ssh -p 2223 root@141.147.61.240
+    |  1. ssh -p 2223 root@141.147.61.240
     v
 ┌──────────────────────────────────────────┐
-│ Cloud server (საჯარო IP)                 │
-│ rssh-server :2222                        │
-│   └─ reverse listen 0.0.0.0:2223  &lt;------┼--- გამავალი SSH კავშირი (მუდმივი)
-└──────────────────────────────────────────┘          |
-                                         NAT/Firewall (შემომავალი არ საჭიროა)
-                                                      |
-                                           ┌──────────┴───────────┐
-                                           │ Remote PC (NAT-ში)   │
-                                           │ rssh-agent           │
-                                           │  ├─ ჩაშენებული SSH   │
-                                           │  └─ shell / sftp     │
-                                           └──────────────────────┘</pre>
+│ სერვერი (141.147.61.240)                 │
+│  ├─ :2222  <- აგენტის რევერს-კავშირი     │
+│  └─ :2223  <- თქვენი შემავალი SSH/SFTP    │
+└──────────────────────────────────────────┘
+        ▲  
+        │ 2. გვირაბში გატარებული ტრაფიკი
+        │
+┌───────┴──────────────────────────────────┐
+│ დისტანციური მანქანა (NAT / Firewall-ის  │
+│ მიღმა)                                   │
+│  └─ rssh-აგენტი (გამავალი კავშირი :2222) │
+│      ├─ ჩაშენებული SSH სერვერი           │
+│      └─ shell / sftp                     │
+└──────────────────────────────────────────┘</pre>
       </div>
 
       <ol class="step-list reveal">
@@ -635,206 +638,22 @@ GOOS=linux GOARCH=amd64 go build -o rssh-server ./cmd/rssh-server</pre>
   <div class="section-divider"></div>
 
   <!-- 05. Usage (Run, SSH, SCP/SFTP) -->
-  <section id="usage">
-    <div class="section-inner">
-      <span class="section-num reveal">05</span>
-      <h2 class="section-title reveal">გაშვება და <em>დაკავშირება</em></h2>
-
-      <h3 class="sub-title reveal">პროგრამის გაშვება</h3>
-      <p class="doc-p reveal">არგუმენტები არ სჭირდება — უბრალოდ გაუშვით:</p>
-      <div class="code-block reveal">
-        <div class="code-head">
-          <span>Bash</span>
-          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-        </div>
-        <pre># 1) სერვერზე
-./rssh-server
-
-# 2) დისტანციურ (NAT-ის მიღმა) კომპიუტერზე
-./rssh-agent</pre>
-      </div>
-      <p class="doc-p reveal">
-        Windows-ზე <code>rssh-agent.exe</code>-ზე ორმაგი კლიკიც (double-click) საკმარისია. პროგრამა მუდმივად მუშაობს და კავშირის გაწყვეტისას ავტომატურად უკავშირდება თავიდან.
-      </p>
-      <ul class="bullet-list reveal">
-        <li>ლოგ ფაილები იქმნება პროგრამის გვერდით: <code>rssh-server.log</code> / <code>rssh-agent.log</code></li>
-        <li>Host key ფაილები: <code>rssh_server_host_key</code>, <code>rssh_agent_host_key</code></li>
-      </ul>
-
-      <h3 class="sub-title reveal">დაკავშირება (სტანდარტული SSH)</h3>
-      <div class="code-block reveal">
-        <div class="code-head">
-          <span>SSH Client</span>
-          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-        </div>
-        <pre>ssh -p 2223 root@141.147.61.240</pre>
-      </div>
-      <ul class="bullet-list reveal">
-        <li><strong>პორტი:</strong> <code>ExposeOnCloud</code>-ის პორტი (ამ კონფიგურაციით <code>2223</code>)</li>
-        <li><strong>მომხმარებელი:</strong> <code>LoginUser</code> (ამ კონფიგურაციით <code>root</code>)</li>
-        <li><strong>პაროლი:</strong> <code>LoginPassword</code> (რაც agent-ის კოდში მიუთითეთ)</li>
-      </ul>
-
-      <h3 class="sub-title reveal">ფაილების გადაცემა (SCP / SFTP)</h3>
-      <div class="code-block reveal">
-        <div class="code-head">
-          <span>SCP &amp; SFTP</span>
-          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-        </div>
-        <pre># SCP — ატვირთვა remote-ზე
-scp -P 2223 ./localfile.txt root@141.147.61.240:/tmp/
-
-# SCP — ჩამოტვირთვა remote-იდან
-scp -P 2223 root@141.147.61.240:/tmp/remotefile.txt ./
-
-# SFTP სესია
-sftp -P 2223 root@141.147.61.240</pre>
-      </div>
-      <div class="callout reveal">
-        <span class="callout-label">ჩაშენებული SFTP სერვერი</span>
-        <p>SFTP-ს აგენტი თავად ემსახურება (ჩაშენებული SFTP სერვერი) — დისტანციურ მანქანაზე არაფრის დაყენება არ სჭირდება, Windows-ზეც მუშაობს. თუ სისტემური <code>sftp-server</code> ბინარი არსებობს, აგენტი უპირატესობას მას ანიჭებს.</p>
-      </div>
-    </div>
-  </section>
+  
 
   <div class="section-divider"></div>
 
   <!-- 06. Firewall -->
-  <section id="firewall" class="alt-bg">
-    <div class="section-inner">
-      <span class="section-num reveal">06</span>
-      <h2 class="section-title reveal">Firewall &amp; <em>პორტები</em></h2>
-      <p class="doc-p reveal">Cloud სერვერზე ღია უნდა იყოს შემდეგი TCP პორტები:</p>
-
-      <div class="table-wrap reveal">
-        <table>
-          <thead>
-            <tr>
-              <th>პორტი</th>
-              <th>ვინ უკავშირდება</th>
-              <th>მიზანი</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><code>2222/tcp</code></td>
-              <td>remote agent</td>
-              <td>agent → cloud მართვის/გვირაბის კავშირი</td>
-            </tr>
-            <tr>
-              <td><code>2223/tcp</code></td>
-              <td>თქვენი ssh კლიენტი</td>
-              <td>თქვენ → cloud → remote (გამოსაყენებელი SSH პორტი)</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <p class="doc-p reveal">Oracle Cloud-ზე ასევე გახსენით VCN Security List / NSG-ში (Ingress TCP <code>2222</code>, <code>2223</code>).</p>
-
-      <h3 class="sub-title reveal">Ubuntu (UFW / iptables) &amp; შემოწმება</h3>
-      <div class="code-block reveal">
-        <div class="code-head">
-          <span>Bash · Firewall Rules</span>
-          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-        </div>
-        <pre># UFW
-sudo ufw allow 2222/tcp
-sudo ufw allow 2223/tcp
-
-# ან iptables
-sudo iptables -I INPUT -p tcp --dport 2222 -j ACCEPT
-sudo iptables -I INPUT -p tcp --dport 2223 -j ACCEPT
-
-# მოსმენის შემოწმება cloud-ზე (2223 გამოჩნდება მხოლოდ agent-ის მიერთების შემდეგ)
-sudo ss -ltnp | grep -E '2222|2223'</pre>
-      </div>
-    </div>
-  </section>
+  
 
   <div class="section-divider"></div>
 
   <!-- 07. Troubleshooting -->
-  <section id="troubleshoot">
-    <div class="section-inner">
-      <span class="section-num reveal">07</span>
-      <h2 class="section-title reveal">პრობლემების <em>მოგვარება</em></h2>
-
-      <div class="trouble-grid">
-        <div class="trouble-card reveal">
-          <h3 class="trouble-title">SSH პაროლი არ მიიღება</h3>
-          <p class="trouble-desc">შეამოწმეთ <code>LoginPassword</code>/<code>LoginUser</code> <em>agent</em>-ის კოდში და დარწმუნდით, რომ agent ხელახლა ააწყვეთ და გაუშვით ახალი ბინარით. (<code>TunnelPassword</code> არ არის SSH login-ის პაროლი.)</p>
-        </div>
-        <div class="trouble-card reveal">
-          <h3 class="trouble-title">Connection refused / timeout 2223-ზე</h3>
-          <p class="trouble-desc">agent არ არის დაკავშირებული, ან firewall ბლოკავს. იხილეთ <code>rssh-agent.log</code> და cloud-ზე შეამოწმეთ <code>ss -ltnp | grep 2223</code>.</p>
-        </div>
-        <div class="trouble-card reveal">
-          <h3 class="trouble-title">agent ვერ უკავშირდება</h3>
-          <p class="trouble-desc">cloud-ზე <code>rssh-server</code> გაშვებულია? <code>2222</code> პორტი ღიაა? <code>TunnelPassword</code> server-სა და agent-ში ერთნაირია?</p>
-        </div>
-        <div class="trouble-card reveal">
-          <h3 class="trouble-title">Permission denied ბევრჯერ</h3>
-          <p class="trouble-desc">მომხმარებელი ან პაროლი არ ემთხვევა <code>LoginUser</code>/<code>LoginPassword</code>-ს.</p>
-        </div>
-        <div class="trouble-card reveal">
-          <h3 class="trouble-title">SFTP არ მუშაობს</h3>
-          <p class="trouble-desc">შეამოწმეთ <code>rssh-agent.log</code>: <code>password auth ok</code>-ის შემდეგ <code>start sftp failed</code>-ი ხომ არ წერია. (ჩაშენებული SFTP სერვერის გამო <code>openssh-sftp-server</code>-ის დაყენება აღარ არის საჭირო.)</p>
-        </div>
-        <div class="trouble-card reveal">
-          <h3 class="trouble-title">პორტი შეიცვალა, ძველი მუშაობს</h3>
-          <p class="trouble-desc">ძველი ბინარული ფაილი გაქვთ გაშვებული; გადააკომპილირეთ და თავიდან გაუშვით ახალი ბინარული ფაილი.</p>
-        </div>
-      </div>
-    </div>
-  </section>
+  
 
   <div class="section-divider"></div>
 
   <!-- 08. Security & Structure -->
-  <section id="security" class="alt-bg">
-    <div class="section-inner">
-      <span class="section-num reveal">08</span>
-      <h2 class="section-title reveal">უსაფრთხოება &amp; <em>სტრუქტურა</em></h2>
-
-      <div class="callout reveal">
-        <span class="callout-label">უსაფრთხოების შენიშვნები</span>
-        <ul class="bullet-list">
-          <li>კომპილირებამდე შეცვალეთ ორივე პაროლი ძლიერი მნიშვნელობებით.</li>
-          <li><code>LoginPassword</code>/<code>TunnelPassword</code> ინახება კოდში — ბინარული ფაილი ან კოდი არ გააზიაროთ.</li>
-          <li>firewall-ში <code>2223</code> (SSH exposed port) შეზღუდეთ თქვენი IP მისამართით, თუ შესაძლებელია.</li>
-          <li><code>2222</code> (agent port) ასევე სასურველია შეიზღუდოს remote მანქანის IP მისამართით.</li>
-          <li>agent გამავალ კავშირს იყენებს (reverse tunnel) — remote მხარეს შემომავალი (inbound) port forwarding არ გჭირდებათ.</li>
-        </ul>
-      </div>
-
-      <h3 class="sub-title reveal">ტესტები</h3>
-      <div class="code-block reveal">
-        <div class="code-head">
-          <span>Go Test</span>
-          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-        </div>
-        <pre>go test -count=1 ./...</pre>
-      </div>
-
-      <h3 class="sub-title reveal">პროექტის სტრუქტურა</h3>
-      <div class="code-block reveal">
-        <div class="code-head">
-          <span>Repository Layout</span>
-          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-        </div>
-        <pre>cmd/
-  rssh-server/   # cloud relay (entrypoint)
-  rssh-agent/    # remote agent + embedded SSH server (entrypoint)
-internal/
-  server/        # cloud-side reverse-forward SSH server
-  agentssh/      # embedded SSH server (shell/exec/sftp, password auth)
-  tunnel/        # reverse tunnel client + reconnect + keepalive
-  auth/          # SSH auth helpers
-  config/        # config/types used by tunnel</pre>
-      </div>
-    </div>
-  </section>
+  
 
 </main>
 
