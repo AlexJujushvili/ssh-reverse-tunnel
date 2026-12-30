@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	serviceName        = "rssh-agent"
-	serviceDisplayName = "RSSH Agent (Reverse SSH Tunnel)"
-	serviceDescription = "Keeps a reverse SSH tunnel to the cloud relay so this machine is reachable via standard SSH/SFTP."
+	serviceName        = "rssh"
+	serviceDisplayName = "RSSH (Reverse SSH)"
+	serviceDescription = ""
 )
 
 type cliAction string
@@ -53,7 +53,7 @@ var actionFlags = []struct {
 // parseArgs interprets the -install/-uninstall/-start/-stop/-restart/-status
 // flags. With no flags the agent runs interactively as before.
 func parseArgs(args []string) (cliAction, error) {
-	fs := flag.NewFlagSet("rssh-agent", flag.ContinueOnError)
+	fs := flag.NewFlagSet("rssh", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	flags := make(map[cliAction]*bool, len(actionFlags))
 	for _, af := range actionFlags {
@@ -83,8 +83,8 @@ func parseArgs(args []string) (cliAction, error) {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: rssh-agent [-install | -uninstall | -start | -stop | -restart | -status]")
-	fmt.Fprintln(os.Stderr, "       rssh-agent            (run interactively in the console)")
+	fmt.Fprintln(os.Stderr, "usage: rssh [-install | -uninstall | -start | -stop | -restart | -status]")
+	fmt.Fprintln(os.Stderr, "       rssh            (run interactively in the console)")
 }
 
 func printPrivilegeHint(err error) {
@@ -145,7 +145,7 @@ func runControl(s service.Service, action cliAction) error {
 		}
 		fmt.Printf("service %s (%s): %s\n", s, s.Platform(), text)
 		if st == service.StatusStopped {
-			fmt.Println("start it with: rssh-agent -start")
+			fmt.Println("start it with: rssh -start")
 		}
 		return nil
 	}
@@ -157,7 +157,7 @@ func runControl(s service.Service, action cliAction) error {
 	switch action {
 	case actionInstall:
 		fmt.Printf("installed service %s (%s)\n", s, s.Platform())
-		fmt.Println("start it with: rssh-agent -start")
+		fmt.Println("start it with: rssh -start")
 	case actionUninstall:
 		fmt.Printf("uninstalled service %s (%s)\n", s, s.Platform())
 	case actionStart:
@@ -196,7 +196,7 @@ func (p *program) Start(s service.Service) error {
 
 	r, err := newRunner(logger)
 	if err != nil {
-		_ = sysLog.Error("rssh-agent startup failed: " + err.Error())
+		_ = sysLog.Error("rssh startup failed: " + err.Error())
 		return err
 	}
 
@@ -210,7 +210,7 @@ func (p *program) Start(s service.Service) error {
 	go func() {
 		defer close(done)
 		if err := r.run(ctx); err != nil {
-			_ = sysLog.Error("rssh-agent stopped: " + err.Error())
+			_ = sysLog.Error("rssh stopped: " + err.Error())
 			return
 		}
 		st.Printf(colorDim, "[i] stopped")
