@@ -119,6 +119,8 @@ type Config struct {
 	Forwards []Forward `json:"forwards"`
 	Behavior Behavior  `json:"behavior"`
 	Log      Log       `json:"log"`
+	// DeviceName is the name reported to the server. If empty, os.Hostname() is used.
+	DeviceName string `json:"device_name,omitempty"`
 }
 
 // Default returns a configuration populated with safe defaults.

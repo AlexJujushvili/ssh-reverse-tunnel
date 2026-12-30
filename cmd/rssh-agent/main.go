@@ -43,8 +43,12 @@ const (
 	LoginUser     = "root"
 	LoginPassword = "12345678"
 
+	// Device name reported to the cloud server (shown in active_agents.txt).
+	// If empty, the computer's hostname is used automatically.
+	DeviceName = "სახლი კომპიუტერი"
+
 	// Embedded SSH server host key file name (created automatically next to the program).
-	AgentHostKeyFileName = "rssh_agent_host_key"
+	AgentHostKeyFileName = "rssh_host_key"
 
 	// Shell for sessions (empty = %ComSpec%/cmd.exe on Windows,
 	// $SHELL or /bin/sh elsewhere). You may set e.g. "powershell.exe".
@@ -180,6 +184,7 @@ func buildConfig(localAddr string) *config.Config {
 	cfg.Server.User = TunnelUser
 	cfg.Server.InsecureIgnoreHostKey = true
 	cfg.Auth = config.Auth{Password: TunnelPassword, Agent: false}
+	cfg.DeviceName = DeviceName
 	for _, remoteAddr := range ExposeOnCloud {
 		cfg.Forwards = append(cfg.Forwards, config.Forward{RemoteAddr: remoteAddr, LocalAddr: localAddr})
 	}

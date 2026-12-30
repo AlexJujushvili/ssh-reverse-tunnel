@@ -45,7 +45,13 @@ func (t *Tunnel) runSession(ctx context.Context) error {
 
 	// Tell the server this machine's name so it can list us in its
 	// active-agents file. Older servers simply ignore unknown requests.
-	if name, err := os.Hostname(); err == nil && name != "" {
+	name := t.cfg.DeviceName
+	if name == "" {
+		if host, err := os.Hostname(); err == nil {
+			name = host
+		}
+	}
+	if name != "" {
 		if _, _, err := client.SendRequest(config.AgentInfoRequest, true, ssh.Marshal(&config.AgentInfo{Name: name})); err != nil {
 			t.log.Warn("send agent info failed", "err", err)
 		}
