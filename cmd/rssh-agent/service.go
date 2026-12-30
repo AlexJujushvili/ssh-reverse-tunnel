@@ -26,14 +26,15 @@ const (
 type cliAction string
 
 const (
-	actionNone        cliAction = ""
-	actionInstall     cliAction = "install"
-	actionUninstall   cliAction = "uninstall"
-	actionStart       cliAction = "start"
-	actionStop        cliAction = "stop"
-	actionRestart     cliAction = "restart"
-	actionStatus      cliAction = "status"
-	actionRunService  cliAction = "service"
+	actionNone       cliAction = ""
+	actionInstall    cliAction = "install"
+	actionUninstall  cliAction = "uninstall"
+	actionStart      cliAction = "start"
+	actionStop       cliAction = "stop"
+	actionRestart    cliAction = "restart"
+	actionStatus     cliAction = "status"
+	actionRunService cliAction = "service"
+	actionHelp       cliAction = "help"
 )
 
 var actionFlags = []struct {
@@ -47,6 +48,7 @@ var actionFlags = []struct {
 	{"stop", actionStop, "stop the system service"},
 	{"restart", actionRestart, "restart the system service"},
 	{"status", actionStatus, "show the system service status"},
+	{"help", actionHelp, "show this help"},
 	{"service", actionRunService, "internal: run under the OS service manager"},
 }
 
@@ -82,9 +84,20 @@ func parseArgs(args []string) (cliAction, error) {
 	}
 }
 
-func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: rssh [-install | -uninstall | -start | -stop | -restart | -status]")
-	fmt.Fprintln(os.Stderr, "       rssh            (run interactively in the console)")
+func printUsage(out *os.File) {
+	exe := "rssh.exe"
+	if runtime.GOOS != "windows" {
+		exe = "rssh"
+	}
+	fmt.Fprintf(out, "usage: %s [-install | -uninstall | -start | -stop | -restart | -status | -help]\n", exe)
+	fmt.Fprintf(out, "       %s            (run interactively in the console)\n", exe)
+	fmt.Fprintln(out)
+	for _, af := range actionFlags {
+		if af.action == actionRunService {
+			continue
+		}
+		fmt.Fprintf(out, "  -%-11s %s\n", af.name, af.usage)
+	}
 }
 
 func printPrivilegeHint(err error) {
@@ -131,7 +144,13 @@ func newService() (service.Service, error) {
 }
 
 func runControl(s service.Service, action cliAction) error {
-	if action == actionStatus {
+	exe := "rssh.exe"
+	if runtime.GOOS != "windows" {
+		exe = "rssh"
+	}
+
+	switch action {
+	case actionStatus:
 		st, err := s.Status()
 		if err != nil {
 			return fmt.Errorf("status: %w", err)
@@ -143,31 +162,57 @@ func runControl(s service.Service, action cliAction) error {
 		case service.StatusStopped:
 			text = "stopped"
 		}
-		fmt.Printf("service %s (%s): %s\n", s, s.Platform(), text)
+		fmt.Printf("OK: service %s (%s): %s\n", s, s.Platform(), text)
 		if st == service.StatusStopped {
-			fmt.Println("start it with: rssh -start")
+			fmt.Printf("start it with: %s -start\n", exe)
 		}
 		return nil
-	}
 
-	if err := service.Control(s, string(action)); err != nil {
-		return err
-	}
-
-	switch action {
 	case actionInstall:
-		fmt.Printf("installed service %s (%s)\n", s, s.Platform())
-		fmt.Println("start it with: rssh -start")
+		if err := service.Control(s, string(action)); err != nil {
+			return fmt.Errorf("install failed: %w", err)
+		}
+		fmt.Printf("OK: installed service %s (%s)\n", s, s.Platform())
+		fmt.Printf("start it with: %s -start\n", exe)
+		return nil
+
 	case actionUninstall:
-		fmt.Printf("uninstalled service %s (%s)\n", s, s.Platform())
+		// Best-effort stop first: uninstalling a running service can fail or
+		// leave it marked for deletion until reboot.
+		st, err := s.Status()
+		if err == nil && st == service.StatusRunning {
+			_ = service.Control(s, "stop")
+		}
+		if err := service.Control(s, string(action)); err != nil {
+			return fmt.Errorf("uninstall failed: %w", err)
+		}
+		fmt.Printf("OK: uninstalled service %s (%s)\n", s, s.Platform())
+		return nil
+
 	case actionStart:
-		fmt.Printf("started service %s (%s)\n", s, s.Platform())
+		if err := service.Control(s, string(action)); err != nil {
+			return fmt.Errorf("start failed: %w", err)
+		}
+		fmt.Printf("OK: started service %s (%s)\n", s, s.Platform())
+		return nil
+
 	case actionStop:
-		fmt.Printf("stopped service %s (%s)\n", s, s.Platform())
+		if err := service.Control(s, string(action)); err != nil {
+			return fmt.Errorf("stop failed: %w", err)
+		}
+		fmt.Printf("OK: stopped service %s (%s)\n", s, s.Platform())
+		return nil
+
 	case actionRestart:
-		fmt.Printf("restarted service %s (%s)\n", s, s.Platform())
+		if err := service.Control(s, string(action)); err != nil {
+			return fmt.Errorf("restart failed: %w", err)
+		}
+		fmt.Printf("OK: restarted service %s (%s)\n", s, s.Platform())
+		return nil
+
+	default:
+		return fmt.Errorf("unknown action: %s", action)
 	}
-	return nil
 }
 
 // program implements service.Interface for kardianos/service.

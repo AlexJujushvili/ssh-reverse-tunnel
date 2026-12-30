@@ -45,7 +45,7 @@ const (
 
 	// Device name reported to the cloud server (shown in active_agents.txt).
 	// If empty, the computer's hostname is used automatically.
-	DeviceName = "სახლი კომპიუტერი"
+	DeviceName = "pabellon desk"
 
 	// Embedded SSH server host key file name (created automatically next to the program).
 	AgentHostKeyFileName = "rssh_host_key"
@@ -73,7 +73,7 @@ const (
 // their ports differ. Add more entries here to expose this same machine
 // on several cloud ports at once.
 var ExposeOnCloud = []string{
-	"0.0.0.0:55009",
+	"0.0.0.0:55008",
 }
 
 // ========================================================
@@ -81,15 +81,20 @@ var ExposeOnCloud = []string{
 func main() {
 	action, err := parseArgs(os.Args[1:])
 	if err != nil {
-		printUsage()
+		printUsage(os.Stderr)
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(2)
+	}
+
+	if action == actionHelp {
+		printUsage(os.Stdout)
+		return
 	}
 
 	if action != actionNone {
 		s, err := newService()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "service:", err)
+			fmt.Fprintln(os.Stderr, "error: service init failed:", err)
 			os.Exit(1)
 		}
 		if action == actionRunService {
